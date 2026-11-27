@@ -1,0 +1,394 @@
+#!/bin/bash
+# ArgoSBX one-click auto deployment for the MRongM fork.
+#
+# Fresh VPS, one command:
+#   bash <(curl -Ls https://raw.githubusercontent.com/MRongM/argosbx/main/auto.sh)
+#
+# Enables every protocol that does not need a fixed domain, including all
+# five sing-box-yg protocols. Fixed-domain features stay off: Argo fixed
+# tunnels, NaiveProxy and domain-certificate TLS modes.
+#
+# Options:
+#   --force     remove an existing ArgoSBX install first, then deploy
+#   --dry-run   print the plan and exit without changing the system
+#
+# Environment:
+#   AGSBX_OFF=sopt,snpt   disable protocols by variable name
+#   <var>=<port>          preset a protocol port (e.g. hypt=8443)
+#   warp=<mode>           enable a WARP outbound mode (off by default)
+#   AGSBX_ALLOW_NOSYSTEMD=1  allow the no-systemd fallback (containers)
+
+set -o pipefail
+
+AGSBX_HOME="${AGSBX_HOME:-$HOME/agsbx}"
+FORCE=0
+DRY_RUN=0
+for arg in "$@"; do
+  case "$arg" in
+    --force) FORCE=1 ;;
+    --dry-run) DRY_RUN=1 ;;
+    *) echo "unknown option: $arg" >&2; exit 2 ;;
+  esac
+done
+
+log() { echo "[agsbx-auto] $*"; }
+die() { echo "[agsbx-auto] ERROR: $*" >&2; exit 1; }
+warn() { echo "[agsbx-auto] WARN: $*" >&2; }
+
+# var:portfile:transport:name
+PROTOCOLS="
+vlpt:port_vl_re:tcp:Vless-tcp-reality-vision-enc
+vmpt:port_vm_ws:tcp:Vmess-ws
+vwpt:port_vw:tcp:Vless-ws-vision-enc
+hypt:port_hy2:udp:Hysteria2
+tupt:port_tu:udp:Tuic-v5
+xhpt:port_xh:tcp:Vless-xhttp-reality-vision-enc
+vxpt:port_vx:tcp:Vless-xhttp-vision-enc
+anpt:port_an:tcp:AnyTLS
+arpt:port_ar:tcp:Any-reality
+sspt:port_ss:tcp:Shadowsocks-2022
+sopt:port_so:tcp:Socks5
+xupt:port_xu:udp:Vless-xhttp-tls-udp
+xcpt:port_xc:tcp:Vless-xhttp-tls-tcp
+snpt:port_sn:tcp:Snell
+"
+
+is_off() {
+  case ",${AGSBX_OFF:-}," in
+    *",$1,"*) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+systemd_ok() {
+  [ "$EUID" -eq 0 ] && pidof systemd >/dev/null 2>&1
+}
+
+preflight() {
+  case "$(uname -m)" in
+    x86_64|amd64|aarch64|arm64) ;;
+    *) die "unsupported architecture: $(uname -m)" ;;
+  esac
+  local missing=()
+  for tool in curl openssl shuf ss; do
+    command -v "$tool" >/dev/null 2>&1 || missing+=("$tool")
+  done
+  if [ "${#missing[@]}" -gt 0 ]; then
+    if [ "$DRY_RUN" = "1" ]; then
+      warn "missing commands (would install): ${missing[*]}"
+    elif command -v apt-get >/dev/null 2>&1; then
+      log "installing missing dependencies: ${missing[*]}"
+      export DEBIAN_FRONTEND=noninteractive
+      apt-get update >/dev/null 2>&1 && apt-get install -y curl openssl iproute2 iptables busybox cron procps ca-certificates >/dev/null 2>&1 || die "dependency installation failed"
+    elif command -v apk >/dev/null 2>&1; then
+      apk add --no-cache curl openssl iproute2 iptables busybox-extras cronie procps ca-certificates >/dev/null 2>&1 || die "dependency installation failed"
+    else
+      die "missing required commands: ${missing[*]}"
+    fi
+    for tool in curl openssl shuf ss; do
+      command -v "$tool" >/dev/null 2>&1 || die "missing required command: $tool"
+    done
+  fi
+  if ! systemd_ok && [ "${AGSBX_ALLOW_NOSYSTEMD:-}" != "1" ] && [ "$DRY_RUN" != "1" ]; then
+    die "root + systemd required (set AGSBX_ALLOW_NOSYSTEMD=1 for containers)"
+  fi
+  if [ -e "$AGSBX_HOME/sing-box" ] || [ -e "$AGSBX_HOME/xray" ] || [ -e /etc/systemd/system/sb.service ]; then
+    if [ "$FORCE" != "1" ]; then
+      die "existing ArgoSBX install detected; rerun with --force to replace it"
+    fi
+    log "existing install detected, --force set: removing it first"
+    run_script del || die "failed to remove existing install"
+  fi
+}
+
+plan_vars() {
+  local line var
+  for line in $PROTOCOLS; do
+    var="${line%%:*}"
+    if is_off "$var"; then
+      unset "$var"
+      log "protocol $var disabled via AGSBX_OFF"
+      continue
+    fi
+    # argosbx enables a protocol when its port variable is set;
+    # an empty value means a random port.
+    [ -n "${!var+x}" ] || export "$var="
+  done
+  if [ -z "${uuid:-}" ]; then
+    if [ -r /proc/sys/kernel/random/uuid ]; then
+      uuid="$(cat /proc/sys/kernel/random/uuid)"
+    else
+      uuid="$(openssl rand -hex 16 | sed 's/\(........\)\(....\)\(....\)\(....\)\(............\)/\1-\2-\3-\4-\5/')"
+    fi
+    export uuid
+  fi
+  [ -n "${subid:-}" ] || export subid="$(openssl rand -hex 16)"
+  export sub="${sub:-1}"
+  export argo="${argo:-vxpt}"
+  export hyjpt="${hyjpt:-42000:42100}"
+  unset nvpt agn agk
+}
+
+script_path() {
+  if [ -n "${AGSBX_SCRIPT:-}" ]; then
+    echo "$AGSBX_SCRIPT"
+  elif [ -f "$(dirname "$0")/argosbx.sh" ]; then
+    echo "$(dirname "$0")/argosbx.sh"
+  elif [ -f "$HOME/agsbx.sh" ]; then
+    echo "$HOME/agsbx.sh"
+  else
+    local tmp
+    tmp="$(mktemp)"
+    curl -fsSL "https://raw.githubusercontent.com/MRongM/argosbx/main/argosbx.sh" -o "$tmp" || die "failed to download argosbx.sh"
+    echo "$tmp"
+  fi
+}
+
+run_script() {
+  local script
+  script="$(script_path)"
+  bash "$script" "$@"
+}
+
+run_install() {
+  mkdir -p "$AGSBX_HOME"
+  log "installing ArgoSBX with all non-fixed-domain protocols"
+  run_script 2>&1 | tee "$AGSBX_HOME/auto-install.log" || die "argosbx install failed, see $AGSBX_HOME/auto-install.log"
+  [ -e "$AGSBX_HOME/sing-box" ] || die "sing-box binary missing after install"
+  [ -e "$AGSBX_HOME/xray" ] || die "xray binary missing after install"
+  [ -s "$AGSBX_HOME/sb.json" ] || die "sb.json missing after install"
+  [ -s "$AGSBX_HOME/xr.json" ] || die "xr.json missing after install"
+}
+
+post_bbr() {
+  if sysctl -w net.core.default_qdisc=fq >/dev/null 2>&1 && sysctl -w net.ipv4.tcp_congestion_control=bbr >/dev/null 2>&1; then
+    mkdir -p /etc/sysctl.d 2>/dev/null || true
+    printf '%s\n' 'net.core.default_qdisc=fq' 'net.ipv4.tcp_congestion_control=bbr' > /etc/sysctl.d/99-agsbx.conf 2>/dev/null || true
+    log "BBR enabled"
+  else
+    warn "could not enable BBR (kernel or container restriction)"
+  fi
+}
+
+post_udp_forward() {
+  local tu_port hy_port fw restore="$AGSBX_HOME/restore-udp-forward.sh"
+  hy_port="$(cat "$AGSBX_HOME/port_hy2" 2>/dev/null)"
+  tu_port="$(cat "$AGSBX_HOME/port_tu" 2>/dev/null)"
+  printf '%s\n' '#!/bin/sh' 'set -e' > "$restore" || return 0
+  for fw in iptables ip6tables; do
+    command -v "$fw" >/dev/null 2>&1 || continue
+    if [ -n "$hy_port" ]; then
+      "$fw" -t nat -C PREROUTING -p udp --dport 42000:42100 -j DNAT --to-destination ":$hy_port" 2>/dev/null || \
+        "$fw" -t nat -A PREROUTING -p udp --dport 42000:42100 -j DNAT --to-destination ":$hy_port" 2>/dev/null || warn "$fw Hysteria2 forwarding failed"
+      printf '%s\n' "$fw -t nat -C PREROUTING -p udp --dport 42000:42100 -j DNAT --to-destination :$hy_port 2>/dev/null || $fw -t nat -A PREROUTING -p udp --dport 42000:42100 -j DNAT --to-destination :$hy_port" >> "$restore"
+    fi
+    if [ -n "$tu_port" ]; then
+      "$fw" -t nat -C PREROUTING -p udp --dport 54000:54100 -j DNAT --to-destination ":$tu_port" 2>/dev/null || \
+        "$fw" -t nat -A PREROUTING -p udp --dport 54000:54100 -j DNAT --to-destination ":$tu_port" 2>/dev/null || warn "$fw Tuic forwarding failed"
+      printf '%s\n' "$fw -t nat -C PREROUTING -p udp --dport 54000:54100 -j DNAT --to-destination :$tu_port 2>/dev/null || $fw -t nat -A PREROUTING -p udp --dport 54000:54100 -j DNAT --to-destination :$tu_port" >> "$restore"
+    fi
+  done
+  chmod 700 "$restore" 2>/dev/null || true
+  if systemd_ok; then
+    cat > /etc/systemd/system/agsbx-udp-forward.service <<EOF
+[Unit]
+Description=Restore ArgoSBX UDP port forwarding
+After=network-pre.target
+Before=sb.service xr.service
+[Service]
+Type=oneshot
+ExecStart=$restore
+RemainAfterExit=yes
+[Install]
+WantedBy=multi-user.target
+EOF
+    systemctl daemon-reload >/dev/null 2>&1 || true
+    systemctl enable agsbx-udp-forward.service >/dev/null 2>&1 || true
+  fi
+  command -v netfilter-persistent >/dev/null 2>&1 && netfilter-persistent save >/dev/null 2>&1 || true
+}
+
+post_firewall() {
+  command -v iptables >/dev/null 2>&1 || { warn "iptables not available; open the protocol ports in your cloud firewall"; return 0; }
+  local line var portfile transport port proto
+  for line in $PROTOCOLS; do
+    var="${line%%:*}"; is_off "$var" && continue
+    portfile="$(echo "$line" | cut -d: -f2)"
+    transport="$(echo "$line" | cut -d: -f3)"
+    port="$(cat "$AGSBX_HOME/$portfile" 2>/dev/null)"
+    [ -n "$port" ] || continue
+    proto=tcp; [ "$transport" = "udp" ] && proto=udp
+    iptables -C INPUT -p "$proto" --dport "$port" -j ACCEPT 2>/dev/null || \
+      iptables -A INPUT -p "$proto" --dport "$port" -j ACCEPT 2>/dev/null || warn "could not open $proto/$port"
+  done
+  local subport
+  subport="$(cat "$AGSBX_HOME/subport.log" 2>/dev/null)"
+  if [ -n "$subport" ]; then
+    iptables -C INPUT -p tcp --dport "$subport" -j ACCEPT 2>/dev/null || \
+      iptables -A INPUT -p tcp --dport "$subport" -j ACCEPT 2>/dev/null || warn "could not open subscription port $subport"
+  fi
+  command -v netfilter-persistent >/dev/null 2>&1 && netfilter-persistent save >/dev/null 2>&1 || true
+}
+
+post_subscription_systemd() {
+  systemd_ok || return 0
+  local subport busybox
+  subport="$(cat "$AGSBX_HOME/subport.log" 2>/dev/null)"
+  [ -n "$subport" ] || return 0
+  busybox="$(command -v busybox)" || return 0
+  pkill -f 'websbx' >/dev/null 2>&1 || true
+  cat > /etc/systemd/system/agsbx-subscription.service <<EOF
+[Unit]
+Description=ArgoSBX subscription HTTP service
+After=network-online.target sb.service xr.service
+[Service]
+Type=simple
+ExecStart=$busybox httpd -f -p $subport -h $HOME/websbx
+Restart=on-failure
+RestartSec=5
+[Install]
+WantedBy=multi-user.target
+EOF
+  systemctl daemon-reload >/dev/null 2>&1 || true
+  systemctl enable --now agsbx-subscription.service >/dev/null 2>&1 || warn "subscription service failed to start"
+}
+
+argo_domain() {
+  grep -aoE 'https://[a-zA-Z0-9-]+\.trycloudflare\.com' "$AGSBX_HOME/argo.log" 2>/dev/null | tail -1 | sed 's|https://||'
+}
+
+post_argo_systemd() {
+  systemd_ok || return 0
+  [ -e "$AGSBX_HOME/cloudflared" ] || return 0
+  local argoport
+  argoport="$(cat "$AGSBX_HOME/argoport.log" 2>/dev/null)"
+  [ -n "$argoport" ] || return 0
+  cat > "$AGSBX_HOME/run-argo.sh" <<EOF
+#!/bin/bash
+: > "$AGSBX_HOME/argo.log"
+"$AGSBX_HOME/cloudflared" tunnel --url http://localhost:$argoport --edge-ip-version auto --no-autoupdate --protocol http2 > "$AGSBX_HOME/argo.log" 2>&1 &
+tunnel_pid=\$!
+trap 'kill -TERM "\$tunnel_pid" 2>/dev/null || true' EXIT
+trap 'exit 143' TERM INT
+for i in \$(seq 1 60); do
+  domain=\$(grep -aoE 'https://[a-zA-Z0-9-]+\.trycloudflare\.com' "$AGSBX_HOME/argo.log" 2>/dev/null | tail -1 | sed 's|https://||')
+  if [ -n "\$domain" ]; then
+    bash "$HOME/bin/agsbx" list >/dev/null 2>&1 || true
+    echo "\$domain" > "$AGSBX_HOME/argo.ready"
+    break
+  fi
+  sleep 2
+done
+wait "\$tunnel_pid"
+EOF
+  chmod 700 "$AGSBX_HOME/run-argo.sh"
+  pkill -f 'cloudflared tunnel --url' >/dev/null 2>&1 || true
+  sleep 1
+  cat > /etc/systemd/system/agsbx-argo.service <<EOF
+[Unit]
+Description=ArgoSBX temporary Argo tunnel
+After=network-online.target sb.service xr.service
+[Service]
+Type=simple
+ExecStart=/bin/bash $AGSBX_HOME/run-argo.sh
+Restart=on-failure
+RestartSec=5
+[Install]
+WantedBy=multi-user.target
+EOF
+  systemctl daemon-reload >/dev/null 2>&1 || true
+  systemctl enable --now agsbx-argo.service >/dev/null 2>&1 || warn "argo service failed to start"
+}
+
+check_listener() {
+  local transport="$1" port="$2" attempt flag
+  flag=-lnt; [ "$transport" = "udp" ] && flag=-lnu
+  for attempt in $(seq 1 15); do
+    ss "$flag" 2>/dev/null | awk '{print $4}' | grep -qE "(^|:)$port$" && return 0
+    sleep 1
+  done
+  return 1
+}
+
+verify_all() {
+  log "verifying deployment"
+  "$AGSBX_HOME/sing-box" check -c "$AGSBX_HOME/sb.json" >/dev/null 2>&1 || die "sing-box config check failed"
+  "$AGSBX_HOME/xray" run -test -c "$AGSBX_HOME/xr.json" >/dev/null 2>&1 || die "xray config check failed"
+  local line var portfile transport name port failed=0
+  for line in $PROTOCOLS; do
+    var="${line%%:*}"; is_off "$var" && continue
+    portfile="$(echo "$line" | cut -d: -f2)"
+    transport="$(echo "$line" | cut -d: -f3)"
+    name="$(echo "$line" | cut -d: -f4)"
+    port="$(cat "$AGSBX_HOME/$portfile" 2>/dev/null)"
+    if [ -z "$port" ]; then
+      warn "$name has no port file"
+      failed=1
+      continue
+    fi
+    if check_listener "$transport" "$port"; then
+      log "ok $name $transport/$port"
+    else
+      warn "$name $transport/$port not listening"
+      failed=1
+    fi
+  done
+  [ "$failed" = "0" ] || die "some protocol ports are not listening"
+  local subport subtoken
+  subport="$(cat "$AGSBX_HOME/subport.log" 2>/dev/null)"
+  subtoken="$(cat "$AGSBX_HOME/subtoken.log" 2>/dev/null)"
+  if [ -n "$subport" ] && [ -n "$subtoken" ]; then
+    curl -fsS --max-time 5 "http://127.0.0.1:$subport/$subtoken/clmi.yaml" 2>/dev/null | cmp -s - "$AGSBX_HOME/clmi.yaml" || die "subscription HTTP content does not match local file"
+    log "ok subscription http"
+  fi
+  local domain attempt
+  for attempt in $(seq 1 30); do
+    domain="$(argo_domain)"
+    [ -n "$domain" ] && break
+    sleep 2
+  done
+  [ -n "$domain" ] || die "argo temporary tunnel domain not ready, see $AGSBX_HOME/argo.log"
+  bash "$HOME/bin/agsbx" list >/dev/null 2>&1 || true
+  grep -q "$domain" "$AGSBX_HOME/jhsub.txt" 2>/dev/null || grep -q "$domain" "$AGSBX_HOME/clmi.yaml" 2>/dev/null || die "argo domain not present in subscription"
+  log "ok argo tunnel $domain"
+}
+
+print_result() {
+  local ip subport subtoken
+  ip="$(cat "$AGSBX_HOME/server_ip.log" 2>/dev/null | tr -d '[]')"
+  [ -n "$ip" ] || ip="$(curl -s4m5 -k https://icanhazip.com 2>/dev/null)"
+  subport="$(cat "$AGSBX_HOME/subport.log" 2>/dev/null)"
+  subtoken="$(cat "$AGSBX_HOME/subtoken.log" 2>/dev/null)"
+  echo "=================================================="
+  echo "ArgoSBX auto deployment complete"
+  echo "Clash/Mihomo subscription: http://$ip:$subport/$subtoken/clmi.yaml"
+  echo "Sing-box subscription:     http://$ip:$subport/$subtoken/sbox.json"
+  echo "Aggregate subscription:    http://$ip:$subport/$subtoken/jhsub.txt"
+  echo "Node details: agsbx list"
+  echo "=================================================="
+}
+
+main() {
+  preflight
+  plan_vars
+  if [ "$DRY_RUN" = "1" ]; then
+    log "dry run plan:"
+    local line var
+    for line in $PROTOCOLS; do
+      var="${line%%:*}"
+      is_off "$var" && echo "  off $line" || echo "  on  $line port=${!var:-random}"
+    done
+    echo "  argo=$argo hyjpt=$hyjpt sub=$sub"
+    return 0
+  fi
+  run_install
+  post_bbr
+  post_udp_forward
+  post_firewall
+  post_subscription_systemd
+  post_argo_systemd
+  verify_all
+  print_result
+}
+
+main "$@"

@@ -1,3 +1,21 @@
+# ArgoSBX 一键部署版
+
+本仓库 fork 自 [yonggekkk/argosbx](https://github.com/yonggekkk/argosbx)，保留上游作者信息及 GPL-3.0 许可。
+
+在上游无交互脚本之上增加 `auto.sh` 一键部署：全新 VPS 一条命令完成预检、双核安装、全部非固定域名协议生成、systemd 托管、订阅生成与最终验证，验证不过不输出订阅链接。
+
+```bash
+bash <(curl -Ls https://raw.githubusercontent.com/MRongM/argosbx/main/auto.sh)
+```
+
+默认开启（覆盖 sing-box-yg 的全部协议）：Vless-tcp-reality-vision-enc、Vmess-ws、Vless-ws-vision-enc、Hysteria2、Tuic-v5、Vless-xhttp-reality-vision-enc、Vless-xhttp-vision-enc、AnyTLS、Any-reality、Shadowsocks-2022、Socks5（带认证）、Vless-xhttp-tls（UDP/TCP）、Snell，Argo 使用临时隧道。不做需要固定域名的协议：Argo 固定隧道、NaiveProxy、域名证书 TLS 模式。
+
+常用开关：`AGSBX_OFF=sopt,snpt` 关闭指定协议；`hypt=8443` 预设端口；`--force` 替换已有安装；`--dry-run` 只打印计划。自动模式会配置 BBR、UDP 端口跳跃转发，并只放行实际用到的防火墙端口；云服务商安全组仍需自行放行。
+
+---
+
+以下保留上游项目说明。
+
 ## Argosbx一键无交互小钢炮脚本💣：极简 + 轻量 + 快速
 
 ---------------------------------------
