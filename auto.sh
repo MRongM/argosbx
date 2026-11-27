@@ -125,7 +125,11 @@ plan_vars() {
   [ -n "${subid:-}" ] || export subid="$(openssl rand -hex 16)"
   export sub="${sub:-1}"
   export argo="${argo:-vxpt}"
-  export hyjpt="${hyjpt:-42000:42100}"
+  if [ "${AGSBX_NO_JUMP:-}" = "1" ]; then
+    export hyjpt=""
+  else
+    export hyjpt="${hyjpt:-42000:42100}"
+  fi
   unset nvpt agn agk
 }
 
@@ -383,7 +387,7 @@ main() {
   fi
   run_install
   post_bbr
-  post_udp_forward
+  [ "${AGSBX_NO_JUMP:-}" = "1" ] || post_udp_forward
   post_firewall
   post_subscription_systemd
   post_argo_systemd
