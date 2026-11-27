@@ -93,7 +93,9 @@ preflight() {
     die "root + systemd required (set AGSBX_ALLOW_NOSYSTEMD=1 for containers)"
   fi
   if [ -e "$AGSBX_HOME/sing-box" ] || [ -e "$AGSBX_HOME/xray" ] || [ -e /etc/systemd/system/sb.service ]; then
-    if [ "$FORCE" != "1" ]; then
+    if [ "$DRY_RUN" = "1" ]; then
+      warn "existing ArgoSBX install detected (dry run: continuing)"
+    elif [ "$FORCE" != "1" ]; then
       die "existing ArgoSBX install detected; rerun with --force to replace it"
     fi
     log "existing install detected, --force set: removing it first"

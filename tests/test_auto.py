@@ -32,10 +32,12 @@ class AutoDryRunTest(unittest.TestCase):
         result = run_auto(self.env)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         for var in [
-            "vlpt", "vmpt", "vwpt", "hypt", "tupt", "xhpt", "vxpt",
-            "anpt", "arpt", "sspt", "sopt", "xupt", "xcpt", "snpt",
+            "vlpt", "vmpt", "hypt", "tupt", "xhpt", "vxpt",
+            "anpt", "arpt", "xupt", "xcpt", "snpt",
         ]:
             self.assertIn(f"on  {var}:", result.stdout)
+        for var in ["vwpt", "sspt", "sopt"]:
+            self.assertIn(f"off {var}:", result.stdout)
         self.assertIn("argo=vxpt", result.stdout)
 
     def test_fixed_domain_protocols_absent(self):
@@ -57,7 +59,7 @@ class AutoDryRunTest(unittest.TestCase):
 
     def test_existing_install_blocks(self):
         Path(self.tmp.name, "sing-box").touch()
-        result = run_auto(self.env)
+        result = run_auto(self.env, args=())
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("existing ArgoSBX install", result.stdout + result.stderr)
 
