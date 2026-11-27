@@ -115,6 +115,15 @@ plan_vars() {
       log "Socks5 disabled by default (plaintext protocol; set AGSBX_SOCKS5=1 to enable)"
       continue
     fi
+    case "$var" in
+      sspt|vmpt|vwpt)
+        if [ "${AGSBX_LEGACY:-}" != "1" ]; then
+          unset "$var"
+          log "protocol $var disabled by default (GFW-identifiable legacy protocol; set AGSBX_LEGACY=1 to enable)"
+          continue
+        fi
+        ;;
+    esac
     # argosbx enables a protocol when its port variable is set;
     # an empty value means a random port.
     [ -n "${!var+x}" ] || export "$var="
