@@ -768,15 +768,16 @@ elif [ -n "$port_sn" ]; then
 echo "$port_sn" > "$HOME/agsbx/port_sn"
 fi
 port_sn=$(cat "$HOME/agsbx/port_sn")
-echo "Snell-V4端口：$port_sn"
+echo "Snell-V5端口：$port_sn"
 cat >> "$HOME/agsbx/sb.json" <<EOF
         {
          "type": "snell",
          "tag": "snellv",
          "listen": "::",
          "listen_port": $port_sn,
-         "version": 4,
-         "psk": "$uuid"
+         "version": 5,
+         "psk": "$uuid",
+         "mode": "default"
     },  
 EOF
 else
@@ -1674,13 +1675,13 @@ echo "- ${sxname}Shadowsocks-2022-$hostname"
 }
 fi
 if grep snellv "$HOME/agsbx/sb.json" >/dev/null 2>&1; then
-echo "💣【 Snell-V4 】节点信息如下："
+echo "💣【 Snell-V5 】节点信息如下："
 port_sn=$(cat "$HOME/agsbx/port_sn")
-sn1_link="snell://$uuid@$server_ip:$port_sn?version=4&reuse=true#${sxname}Snell-V4-$hostname"
-sn2_link="snell://$(echo -n "chacha20-ietf-poly1305:$uuid@$server_ip:$port_sn" | base64 -w0)?tfo=1&version=4&reuse=1&udp=1#${sxname}Snell-V4-$hostname"
+sn1_link="snell://$uuid@$server_ip:$port_sn?version=5&reuse=true&mode=default#${sxname}Snell-V5-$hostname"
+sn2_link="snell://$(echo -n "chacha20-ietf-poly1305:$uuid@$server_ip:$port_sn" | base64 -w0)?tfo=1&version=5&reuse=1&mode=default&udp=1#${sxname}Snell-V5-$hostname"
 echo "$sn1_link" >> "$HOME/agsbx/jhsub.txt"
 echo "$sn2_link" >> "$HOME/agsbx/jhsub.txt"
-echo "Snell-V4必要参数仅三个，可手动填写至客户端"
+echo "Snell-V5必要参数仅三个，可手动填写至客户端"
 echo "客户端地址：$server_ip"
 echo "客户端端口：$port_sn"
 echo "客户端密码：$uuid"
@@ -1696,32 +1697,34 @@ sbsnpt(){
 cat <<EOF
 {
   "type": "snell",
-  "tag": "${sxname}Snell-V4-$hostname",
+  "tag": "${sxname}Snell-V5-$hostname",
   "server": "$server_ip",
   "server_port": $port_sn,
-  "version": 4,
+  "version": 5,
   "psk": "$uuid",
+  "mode": "default",
   "reuse": true
      },
 EOF
 }
 sbsnpt1(){
-echo "\"${sxname}Snell-V4-$hostname\","
+echo "\"${sxname}Snell-V5-$hostname\","
 }
 clsnpt(){
 cat <<EOF
-- name: ${sxname}Snell-V4-$hostname
+- name: ${sxname}Snell-V5-$hostname
   type: snell
   server: $server_ip
   port: $port_sn
   psk: "$uuid"
-  version: 4
+  version: 5
+  mode: default
   udp: true
   reuse: true
 EOF
 }
 clsnpt1(){
-echo "- ${sxname}Snell-V4-$hostname"
+echo "- ${sxname}Snell-V5-$hostname"
 }
 fi
 if grep vmess-sb "$HOME/agsbx/sb.json" >/dev/null 2>&1; then
