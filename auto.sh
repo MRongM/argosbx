@@ -415,7 +415,7 @@ main() {
     local line var
     for line in $PROTOCOLS; do
       var="${line%%:*}"
-      is_off "$var" && echo "  off $line" || echo "  on  $line port=${!var:-random}"
+      [ -z "${!var+x}" ] && echo "  off $line" || echo "  on  $line port=${!var:-random}"
     done
     echo "  argo=$argo hyjpt=$hyjpt sub=$sub"
     return 0
