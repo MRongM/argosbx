@@ -110,6 +110,11 @@ plan_vars() {
       log "protocol $var disabled via AGSBX_OFF"
       continue
     fi
+    if [ "$var" = "sopt" ] && [ "${AGSBX_SOCKS5:-}" != "1" ]; then
+      unset sopt
+      log "Socks5 disabled by default (plaintext protocol; set AGSBX_SOCKS5=1 to enable)"
+      continue
+    fi
     # argosbx enables a protocol when its port variable is set;
     # an empty value means a random port.
     [ -n "${!var+x}" ] || export "$var="
@@ -240,7 +245,7 @@ post_subscription_systemd() {
   subport="$(cat "$AGSBX_HOME/subport.log" 2>/dev/null)"
   [ -n "$subport" ] || return 0
   busybox="$(command -v busybox)" || return 0
-  pkill -f 'websbx' >/dev/null 2>&1 || true
+  pkill -f "$HOME/websbx" >/dev/null 2>&1 || true
   cat > /etc/systemd/system/agsbx-subscription.service <<EOF
 [Unit]
 Description=ArgoSBX subscription HTTP service
@@ -286,7 +291,7 @@ done
 wait "\$tunnel_pid"
 EOF
   chmod 700 "$AGSBX_HOME/run-argo.sh"
-  pkill -f 'cloudflared tunnel --url' >/dev/null 2>&1 || true
+  pkill -f "$AGSBX_HOME/cloudflared tunnel --url" >/dev/null 2>&1 || true
   sleep 1
   cat > /etc/systemd/system/agsbx-argo.service <<EOF
 [Unit]
