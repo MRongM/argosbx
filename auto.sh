@@ -116,7 +116,7 @@ plan_vars() {
       continue
     fi
     case "$var" in
-      sspt|vmpt|vwpt)
+      sspt|vwpt)
         if [ "${AGSBX_LEGACY:-}" != "1" ]; then
           unset "$var"
           log "protocol $var disabled by default (GFW-identifiable legacy protocol; set AGSBX_LEGACY=1 to enable)"
@@ -166,6 +166,25 @@ run_script() {
   local script
   script="$(script_path)"
   bash "$script" "$@"
+}
+
+backup_nat_rules() {
+  NAT_BACKUP=""
+  if [ "$IS_ROOT" = "1" ] && command -v iptables >/dev/null 2>&1; then
+    NAT_BACKUP="$(mktemp)"
+    iptables -t nat -S PREROUTING 2>/dev/null | grep '^-A PREROUTING' > "$NAT_BACKUP" || true
+  fi
+}
+
+restore_nat_rules() {
+  [ -n "${NAT_BACKUP:-}" ] && [ -f "$NAT_BACKUP" ] || return 0
+  local rule spec
+  while IFS= read -r rule; do
+    spec="${rule#-A PREROUTING }"
+    # shellcheck disable=SC2086
+    iptables -t nat -C PREROUTING $spec 2>/dev/null || iptables -t nat -A PREROUTING $spec 2>/dev/null || warn "failed to restore NAT rule: $rule"
+  done < "$NAT_BACKUP"
+  rm -f "$NAT_BACKUP"
 }
 
 run_install() {
@@ -399,7 +418,9 @@ main() {
     echo "  argo=$argo hyjpt=$hyjpt sub=$sub"
     return 0
   fi
+  backup_nat_rules
   run_install
+  restore_nat_rules
   post_bbr
   [ "${AGSBX_NO_JUMP:-}" = "1" ] || post_udp_forward
   post_firewall
