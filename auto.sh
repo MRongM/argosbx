@@ -172,7 +172,7 @@ run_script() {
 
 backup_nat_rules() {
   NAT_BACKUP=""
-  if [ "$IS_ROOT" = "1" ] && command -v iptables >/dev/null 2>&1; then
+  if [ "$EUID" -eq 0 ] && command -v iptables >/dev/null 2>&1; then
     NAT_BACKUP="$(mktemp)"
     iptables -t nat -S PREROUTING 2>/dev/null | grep '^-A PREROUTING' > "$NAT_BACKUP" || true
   fi
