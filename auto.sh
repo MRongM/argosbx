@@ -362,6 +362,7 @@ verify_all() {
   local line var portfile transport name port failed=0
   for line in $PROTOCOLS; do
     var="${line%%:*}"; is_off "$var" && continue
+    [ -z "${!var+x}" ] && continue
     portfile="$(echo "$line" | cut -d: -f2)"
     transport="$(echo "$line" | cut -d: -f3)"
     name="$(echo "$line" | cut -d: -f4)"
@@ -414,6 +415,7 @@ print_result() {
 }
 
 main() {
+  backup_nat_rules
   preflight
   plan_vars
   if [ "$DRY_RUN" = "1" ]; then
@@ -426,7 +428,6 @@ main() {
     echo "  argo=$argo hyjpt=$hyjpt sub=$sub"
     return 0
   fi
-  backup_nat_rules
   run_install
   restore_nat_rules
   post_bbr
