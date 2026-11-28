@@ -38,7 +38,7 @@ class AutoDryRunTest(unittest.TestCase):
             self.assertIn(f"on  {var}:", result.stdout)
         for var in ["vwpt", "sspt", "sopt"]:
             self.assertIn(f"off {var}:", result.stdout)
-        self.assertIn("argo=vxpt", result.stdout)
+        self.assertIn("argo=vmpt", result.stdout)
 
     def test_fixed_domain_protocols_absent(self):
         result = run_auto(self.env)

@@ -140,7 +140,7 @@ plan_vars() {
   fi
   [ -n "${subid:-}" ] || export subid="$(openssl rand -hex 16)"
   export sub="${sub:-1}"
-  export argo="${argo:-vxpt}"
+  export argo="${argo:-vmpt}"
   if [ "${AGSBX_NO_JUMP:-}" = "1" ]; then
     export hyjpt=""
   else
@@ -257,6 +257,11 @@ post_firewall() {
     port="$(cat "$AGSBX_HOME/$portfile" 2>/dev/null)"
     [ -n "$port" ] || continue
     proto=tcp; [ "$transport" = "udp" ] && proto=udp
+    if [ "$var" = "${argo:-}" ]; then
+      iptables -C INPUT ! -i lo -p "$proto" --dport "$port" -j DROP 2>/dev/null || \
+        iptables -I INPUT ! -i lo -p "$proto" --dport "$port" -j DROP 2>/dev/null || warn "could not close argo port $proto/$port"
+      continue
+    fi
     iptables -C INPUT -p "$proto" --dport "$port" -j ACCEPT 2>/dev/null || \
       iptables -A INPUT -p "$proto" --dport "$port" -j ACCEPT 2>/dev/null || warn "could not open $proto/$port"
   done
@@ -302,7 +307,8 @@ post_argo_systemd() {
   local argoport
   argoport="$(cat "$AGSBX_HOME/argoport.log" 2>/dev/null)"
   [ -n "$argoport" ] || return 0
-  cat > "$AGSBX_HOME/run-argo.sh" <<EOF
+  mkdir -p /usr/local/lib/agsbx-auto
+  cat > /usr/local/lib/agsbx-auto/run-argo.sh <<EOF
 #!/bin/bash
 : > "$AGSBX_HOME/argo.log"
 "$AGSBX_HOME/cloudflared" tunnel --url http://localhost:$argoport --edge-ip-version auto --no-autoupdate --protocol http2 > "$AGSBX_HOME/argo.log" 2>&1 &
@@ -320,7 +326,7 @@ for i in \$(seq 1 60); do
 done
 wait "\$tunnel_pid"
 EOF
-  chmod 700 "$AGSBX_HOME/run-argo.sh"
+  chmod 700 /usr/local/lib/agsbx-auto/run-argo.sh
   pkill -f "$AGSBX_HOME/cloudflared tunnel --url" >/dev/null 2>&1 || true
   sleep 1
   cat > /etc/systemd/system/agsbx-argo.service <<EOF
@@ -329,7 +335,7 @@ Description=ArgoSBX temporary Argo tunnel
 After=network-online.target sb.service xr.service
 [Service]
 Type=simple
-ExecStart=/bin/bash $AGSBX_HOME/run-argo.sh
+ExecStart=/bin/bash /usr/local/lib/agsbx-auto/run-argo.sh
 Restart=on-failure
 RestartSec=5
 [Install]
