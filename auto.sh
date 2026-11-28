@@ -97,9 +97,10 @@ preflight() {
       warn "existing ArgoSBX install detected (dry run: continuing)"
     elif [ "$FORCE" != "1" ]; then
       die "existing ArgoSBX install detected; rerun with --force to replace it"
+    else
+      log "existing install detected, --force set: removing it first"
+      run_script del || die "failed to remove existing install"
     fi
-    log "existing install detected, --force set: removing it first"
-    run_script del || die "failed to remove existing install"
   fi
 }
 
