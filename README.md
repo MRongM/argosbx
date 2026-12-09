@@ -1,116 +1,50 @@
 # ArgoSBX 一键部署版
 
-本仓库 fork 自 [yonggekkk/argosbx](https://github.com/yonggekkk/argosbx)，保留上游作者信息及 GPL-3.0 许可。
+基于 [yonggekkk/argosbx](https://github.com/yonggekkk/argosbx) 的复刻版，保留上游署名和 [GPL-3.0 许可](LICENSE)。ArgoSBX 按所选协议启动 sing-box、Xray 或 Cloudflared，支持直连、Cloudflare Argo 临时/固定隧道、WARP 出站，以及 Clash/Mihomo、Sing-box 和聚合订阅。
 
-在上游无交互脚本之上增加 `auto.sh` 一键部署：全新 VPS 一条命令完成预检、双核安装、全部非固定域名协议生成、systemd 托管、订阅生成与最终验证，验证不过不输出订阅链接。
+## VPS 部署
+
+### 一键部署（本复刻版）
+
+在全新 VPS 上以 root 执行：
 
 ```bash
-bash <(curl -Ls https://raw.githubusercontent.com/MRongM/argosbx/main/auto.sh)
+bash <(curl -fsSL https://raw.githubusercontent.com/MRongM/argosbx/main/auto.sh)
 ```
 
-默认开启（覆盖 sing-box-yg 的全部协议）：Vless-tcp-reality-vision-enc、Vmess-ws、Vless-ws-vision-enc、Hysteria2、Tuic-v5、Vless-xhttp-reality-vision-enc、Vless-xhttp-vision-enc、AnyTLS、Any-reality、Shadowsocks-2022、Socks5（带认证）、Vless-xhttp-tls（UDP/TCP）、Snell，Argo 使用临时隧道。不做需要固定域名的协议：Argo 固定隧道、NaiveProxy、域名证书 TLS 模式。
+自动模式进行预检、安装内核、配置代理协议和临时 Argo 隧道，并用 systemd 管理服务。仅在验证通过后才输出订阅链接。默认启用不依赖固定域名的协议，包括 VLESS、VMess、Hysteria2、TUIC、AnyTLS、Shadowsocks、SOCKS5 和 Snell；固定 Argo 隧道与需要域名证书的模式需自行配置。
 
-常用开关：`AGSBX_OFF=sopt,snpt` 关闭指定协议；`hypt=8443` 预设端口；`--force` 替换已有安装；`--dry-run` 只打印计划。自动模式会配置 BBR、UDP 端口跳跃转发，并只放行实际用到的防火墙端口；云服务商安全组仍需自行放行。
+- `--dry-run`：只显示部署计划；`--force`：替换已有安装，请先备份。
+- `AGSBX_OFF=sopt,snpt`：关闭指定协议；`hypt=8443`：预设 Hysteria2 端口。
+- 自动模式会配置 BBR、UDP 端口跳跃和本机防火墙；云服务商安全组仍需自行放行。
 
----
+### 手动选择协议
 
-以下保留上游项目说明。
+打开[上游命令生成器](https://yonggekkk.github.io/argosbx/)，至少选择一个协议；需要让 Clash 导入配置时，勾选**本地 IP 订阅**。参数说明见[上游教程](https://ygkkk.blogspot.com/2025/08/argosb.html)。不要在未核对影响时开启「开放所有端口」选项。临时 Argo 域名可能在重启后变化。
 
-## Argosbx一键无交互小钢炮脚本💣：极简 + 轻量 + 快速
+## 订阅与维护
 
----------------------------------------
+安装后用 `agsbx list` 查看节点及订阅，Clash/Mihomo 使用 `clmi.yaml` 链接。订阅 URL 含令牌，且本地 IP 订阅默认使用 HTTP，请勿公开分享。
 
-<img width="757" height="255" alt="d89e2542c513e705106371acc7fa1d33" src="https://github.com/user-attachments/assets/7d7a4678-4223-478c-afe2-d303ba0f85a4" />
+| 命令 | 用途 |
+| --- | --- |
+| `agsbx list` | 查看节点和订阅地址 |
+| `agsbx res` | 重启部署 |
+| `agsbx upx` / `agsbx ups` / `agsbx upa` | 分别更新 Xray、sing-box、Cloudflared |
+| `agsbx del` | 卸载部署 |
 
----------------------------------------
+## Clash 月度使用量（可选）
 
-#### 1、基于Sing-box + Xray + Cloudflared-Argo 三内核自动分配
+[服务端安装与回滚指南](monthly-usage/README.md)：在 Linux VPS 上分别统计本月上传和下载。原订阅链接、YAML 和客户端不用改，不设额度或到期时间；默认部署不会启用。
 
-#### 2、支持主流VPS系统（推荐Ubuntu系统），SSH脚本支持非root环境运行，无脑一次回车搞定
+## 其他部署方式
 
-#### 3、支持各种容器系统，Docker镜像部署，公开镜像库：```ygkkk/argosbx```
+- Docker 镜像：`ygkkk/argosbx`，构建文件位于 [container](container/)；月度统计指南不覆盖受限容器。
+- SAP 单独部署见 [SAP 文档](SAP.md)，不使用上述本地 Clash 订阅统计。
 
-#### 4、根据Sing-box与Xray不同内核，可选15种WARP出站组合，更换落地IP为WARP的IP，解锁流媒体
+## 测试
 
-#### 5、客户端支持方面，各类单协议分享、clash/mihomo/singbox聚合订阅分享都可支持
-
-#### 6、所有代理协议都无需域名（除了argo固定隧道、IP端口CDN），支持单个或多个代理协议任意组合并快速重置更换
-【 已支持：Naiveproxy、Vless-xhttp-tls、AnyTLS、Any-reality、Vless-xhttp-reality-vison-enc、Vless-tcp-reality-vision-enc、Vless-xhttp-vison-enc、Vless-ws-vision-enc、Shadowsocks-2022、Vmess-ws、Socks5、Hysteria2、Tuic、Argo临时/固定隧道支持Vless-ws-vision-enc、Vless-xhttp-vison-enc、Vmess-ws 】
-
-#### 7、建议配合SSH一键脚本命令生成器网页使用：https://yonggekkk.github.io/argosbx/
-
-#### 8、如需要多样的功能，推荐使用VPS专用五合一脚本[Sing-box-yg](https://github.com/yonggekkk/sing-box-yg)
-
-#### 9、Argosbx客户端推荐：
-
-安卓手机客户端：[Throne官方版](https://github.com/throneproj/ThroneForAndroid/releases)、[V2rayNG官方版](https://github.com/2dust/v2rayNG/releases)、[Singbox官方版](https://github.com/SagerNet/sing-box/releases)、Clash/Mihomo客户端随意
-
-电脑win客户端：[Throne官方版](https://github.com/throneproj/Throne/releases)、[V2rayN官方版](https://github.com/2dust/v2rayN/releases)、[Singbox官方版](https://github.com/SagerNet/sing-box/releases)、Clash/Mihomo客户端随意
-
-苹果IOS客户端：小火箭Shadowrocket、Sing-bos MT、Clash/Mihomo客户端随意
-
-注：个别协议仅支持某些客户端
-
-
-------------------------------------------------------------------
-
-* #### 如下图：一键SSH命令生成器：[点击视频教程](https://youtu.be/4u6W4c-t3oU)
-
-<img width="990" height="927" alt="chrome_odzlHfdaok" src="https://github.com/user-attachments/assets/3427f520-bd79-4b75-960d-78ffb10fef53" />
-
-------------------------------------------------------------------
-
-* #### 如下图：从此抛弃第三方独立的WARP脚本，xray+singbox双内核集成15种WARP出站组合：[点击视频教程](https://youtu.be/iywjT8fIka4)
-
-<img width="1015" height="681" alt="e0b66a115b1cd6a5060c38cae6e45c55" src="https://github.com/user-attachments/assets/06e69e8e-f714-4ba5-a519-f09fdecb0bbf" />
-
-----------------------------------------------------------
-
-* #### 如下图：节点IP、端口被封依旧可用！套CDN优选5大方案三步视频教程：
-  
-[视频1：80系+回源cdn](https://youtu.be/RnUT1CNbCr8)
-
-[视频2：Argo临时/固定隧道区别与设置](https://youtu.be/K35NhrNiLK8)
-
-[视频3：黑科技80端口CDN](https://youtu.be/X8BFVyeiY9g)
-
-<img width="1776" height="960" alt="f51af75fcc76bae7e76fe0ef5b9ecc86" src="https://github.com/user-attachments/assets/028b780d-bd48-4c79-8c60-940b3c3d1937" />
-
----------------------------------------------------------
-
-
-#### 相关教程可参考[甬哥博客](https://ygkkk.blogspot.com/2025/08/argosb.html)，视频教程如下：
-
-[ArgoSBX小钢炮脚本最新教程：新增Snell-V6协议，CF Argo隧道支持XHTTP、UDP/TCP模式自由切换！](https://youtu.be/GdXM_Wq5p2I)
-
-[Argosbx小钢炮脚本重大更新：加入NaiveProxy与XHTTP-TLS一键部署；XHTTP的UDP模式支持CDN优选IP](https://youtu.be/NMJIG_2N2a8)
-
-[Argosbx一键生成SSH命令；解决IP限制、IP质量太差问题；Argo固定隧道设置要点](https://youtu.be/xHzZFP_ywLs)
-
-[搭建代理9大问题排行榜：第4名全网99%的人被误导！第1名每个人都被折腾到爆！](https://youtu.be/pJwJBqBkcfw)
-
-[2025年度代理协议"拉到夯"综合排名](https://youtu.be/IoFtykGXDao)
-
-[ArgoSBX小钢炮脚本更新说明：新增VLESS ENC抗量子加密；80端口也能开启TLS加密？无需域名也能CDN优选？](https://youtu.be/X8BFVyeiY9g)
-
-[Argo隧道代理节点终极教程：VPS+容器搭建最强CDN节点 | 无视端口IP被封 | Argo临时/固定隧道区别 | CDN优选IP加速](https://youtu.be/K35NhrNiLK8)
-
-[ArgoSBX一键无交互小钢炮脚本💣（四）：一键SSH命令生成器发布，只要点几下，各大代理协议任你选](https://youtu.be/4u6W4c-t3oU)
-
-[ArgoSB一键无交互小钢炮脚本💣（三）：内置15种WARP出站组合，轻松替代独立的WARP脚本](https://youtu.be/iywjT8fIka4)
-
-[ArgoSB一键无交互小钢炮脚本💣（二）：代理节点的IP、端口被封依旧可用！ArgoSB脚本套CDN优选4大方案教程](https://youtu.be/RnUT1CNbCr8)
-
-[ArgoSB一键无交互小钢炮脚本💣（一）：VPS/nat VPS在主协议下的应用；仅按一次回车，多协议自由搭配](https://youtu.be/CiXmttY7mhw)
-
-----------------------------------------------------------
-
-### 交流平台：[甬哥博客地址](https://ygkkk.blogspot.com)、[甬哥YouTube频道](https://www.youtube.com/@ygkkk)、[甬哥TG电报群组](https://t.me/+jZHc6-A-1QQ5ZGVl)、[甬哥TG电报频道](https://t.me/+DkC9ZZUgEFQzMTZl)
-
-----------------------------------------------------------
-### 感谢支持！微信打赏甬哥侃侃侃ygkkk
-
-![41440820a366deeb8109db5610313a1](https://github.com/user-attachments/assets/e5b1f2c0-bd2c-4b8f-8cda-034d3c8ef73f)
-
-----------------------------------------------------------
-### 声明：所有代码来源于Github社区与ChatGPT的整合
+```bash
+bash -n auto.sh && bash -n argosbx.sh
+(cd monthly-usage && python3 -B -m unittest -v test_proxy_monthly)
+```
