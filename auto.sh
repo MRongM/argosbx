@@ -4,6 +4,13 @@
 # Fresh VPS, one command:
 #   bash <(curl -Ls https://raw.githubusercontent.com/MRongM/argosbx/main/auto.sh)
 #
+# Pure IPv6 VPS (no public IPv4): GitHub has no AAAA record, so the
+# one-liner above cannot even download this script until DNS64/NAT64 is
+# in place. Run this first, then the one-liner:
+#   printf 'nameserver 2a00:1098:2b::1\nnameserver 2a00:1098:2c::1\n' > /etc/resolv.conf
+# auto.sh also re-checks this itself before downloading argosbx.sh and
+# the cores (set AGSBX_NO_NAT64=1 to opt out).
+#
 # Enables every protocol that does not need a fixed domain, including all
 # five sing-box-yg protocols. Fixed-domain features stay off: Argo fixed
 # tunnels, NaiveProxy and domain-certificate TLS modes.
@@ -17,6 +24,7 @@
 #   <var>=<port>          preset a protocol port (e.g. hypt=8443)
 #   warp=<mode>           enable a WARP outbound mode (off by default)
 #   AGSBX_ALLOW_NOSYSTEMD=1  allow the no-systemd fallback (containers)
+#   AGSBX_NO_NAT64=1      do not write NAT64 DNS on pure-IPv6 hosts
 
 set -o pipefail
 
@@ -173,21 +181,49 @@ run_script() {
 
 backup_nat_rules() {
   NAT_BACKUP=""
-  if [ "$EUID" -eq 0 ] && command -v iptables >/dev/null 2>&1; then
-    NAT_BACKUP="$(mktemp)"
-    iptables -t nat -S PREROUTING 2>/dev/null | grep '^-A PREROUTING' > "$NAT_BACKUP" || true
-  fi
+  [ "$EUID" -eq 0 ] || return 0
+  local fw
+  for fw in iptables ip6tables; do
+    command -v "$fw" >/dev/null 2>&1 || continue
+    [ -n "$NAT_BACKUP" ] || NAT_BACKUP="$(mktemp)"
+    "$fw" -t nat -S PREROUTING 2>/dev/null | grep '^-A PREROUTING' | sed "s/^/$fw /" >> "$NAT_BACKUP" || true
+  done
 }
 
 restore_nat_rules() {
   [ -n "${NAT_BACKUP:-}" ] && [ -f "$NAT_BACKUP" ] || return 0
-  local rule spec
-  while IFS= read -r rule; do
+  local fw rule spec
+  while IFS= read -r fw rule; do
+    [ -n "$fw" ] && [ -n "$rule" ] || continue
     spec="${rule#-A PREROUTING }"
     # shellcheck disable=SC2086
-    iptables -t nat -C PREROUTING $spec 2>/dev/null || iptables -t nat -A PREROUTING $spec 2>/dev/null || warn "failed to restore NAT rule: $rule"
+    "$fw" -t nat -C PREROUTING $spec 2>/dev/null || "$fw" -t nat -A PREROUTING $spec 2>/dev/null || warn "failed to restore NAT rule: $fw $rule"
   done < "$NAT_BACKUP"
   rm -f "$NAT_BACKUP"
+}
+
+# On a pure-IPv6 host every GitHub download below (argosbx.sh, sing-box,
+# xray, cloudflared) fails: github.com / raw.githubusercontent.com have
+# no AAAA record. Point DNS at a public DNS64/NAT64 resolver first so
+# IPv4-only hosts become reachable over NAT64. argosbx.sh does the same
+# later, but by then the downloads it needs have already happened.
+ensure_nat64_dns() {
+  [ "$DRY_RUN" = "1" ] && return 0
+  [ "${AGSBX_NO_NAT64:-}" = "1" ] && return 0
+  command -v curl >/dev/null 2>&1 || return 0
+  local v4 v6 resolv="${AGSBX_RESOLV_CONF:-/etc/resolv.conf}"
+  v4="$(curl -s4m5 -k https://icanhazip.com 2>/dev/null)"
+  [ -n "$v4" ] && return 0
+  v6="$(curl -s6m5 -k https://icanhazip.com 2>/dev/null)"
+  [ -n "$v6" ] || return 0
+  if grep -q '2a00:1098' "$resolv" 2>/dev/null; then
+    log "pure IPv6 host, NAT64 DNS already configured"
+    return 0
+  fi
+  log "pure IPv6 host detected, writing NAT64 DNS to $resolv"
+  [ -f "$resolv.agsbx-backup" ] || cp "$resolv" "$resolv.agsbx-backup" 2>/dev/null || true
+  printf 'nameserver 2a00:1098:2b::1\nnameserver 2a00:1098:2c::1\n' > "$resolv" \
+    || warn "could not write NAT64 DNS to $resolv; GitHub downloads may fail"
 }
 
 run_install() {
@@ -249,29 +285,34 @@ EOF
 }
 
 post_firewall() {
-  command -v iptables >/dev/null 2>&1 || { warn "iptables not available; open the protocol ports in your cloud firewall"; return 0; }
-  local line var portfile transport port proto
-  for line in $PROTOCOLS; do
-    var="${line%%:*}"; is_off "$var" && continue
-    portfile="$(echo "$line" | cut -d: -f2)"
-    transport="$(echo "$line" | cut -d: -f3)"
-    port="$(cat "$AGSBX_HOME/$portfile" 2>/dev/null)"
-    [ -n "$port" ] || continue
-    proto=tcp; [ "$transport" = "udp" ] && proto=udp
-    if [ "$var" = "${argo:-}" ]; then
-      iptables -C INPUT ! -i lo -p "$proto" --dport "$port" -j DROP 2>/dev/null || \
-        iptables -I INPUT ! -i lo -p "$proto" --dport "$port" -j DROP 2>/dev/null || warn "could not close argo port $proto/$port"
-      continue
-    fi
-    iptables -C INPUT -p "$proto" --dport "$port" -j ACCEPT 2>/dev/null || \
-      iptables -A INPUT -p "$proto" --dport "$port" -j ACCEPT 2>/dev/null || warn "could not open $proto/$port"
-  done
-  local subport
+  # Both stacks: on a pure-IPv6 host iptables rules never match, so the
+  # argo port would stay reachable over IPv6 without ip6tables.
+  local fw line var portfile transport port proto subport applied=0
   subport="$(cat "$AGSBX_HOME/subport.log" 2>/dev/null)"
-  if [ -n "$subport" ]; then
-    iptables -C INPUT -p tcp --dport "$subport" -j ACCEPT 2>/dev/null || \
-      iptables -A INPUT -p tcp --dport "$subport" -j ACCEPT 2>/dev/null || warn "could not open subscription port $subport"
-  fi
+  for fw in iptables ip6tables; do
+    command -v "$fw" >/dev/null 2>&1 || continue
+    applied=1
+    for line in $PROTOCOLS; do
+      var="${line%%:*}"; is_off "$var" && continue
+      portfile="$(echo "$line" | cut -d: -f2)"
+      transport="$(echo "$line" | cut -d: -f3)"
+      port="$(cat "$AGSBX_HOME/$portfile" 2>/dev/null)"
+      [ -n "$port" ] || continue
+      proto=tcp; [ "$transport" = "udp" ] && proto=udp
+      if [ "$var" = "${argo:-}" ]; then
+        "$fw" -C INPUT ! -i lo -p "$proto" --dport "$port" -j DROP 2>/dev/null || \
+          "$fw" -I INPUT ! -i lo -p "$proto" --dport "$port" -j DROP 2>/dev/null || warn "could not close argo port $proto/$port ($fw)"
+        continue
+      fi
+      "$fw" -C INPUT -p "$proto" --dport "$port" -j ACCEPT 2>/dev/null || \
+        "$fw" -A INPUT -p "$proto" --dport "$port" -j ACCEPT 2>/dev/null || warn "could not open $proto/$port ($fw)"
+    done
+    if [ -n "$subport" ]; then
+      "$fw" -C INPUT -p tcp --dport "$subport" -j ACCEPT 2>/dev/null || \
+        "$fw" -A INPUT -p tcp --dport "$subport" -j ACCEPT 2>/dev/null || warn "could not open subscription port $subport ($fw)"
+    fi
+  done
+  [ "$applied" = "1" ] || warn "iptables/ip6tables not available; open the protocol ports in your cloud firewall"
   command -v netfilter-persistent >/dev/null 2>&1 && netfilter-persistent save >/dev/null 2>&1 || true
 }
 
@@ -402,8 +443,16 @@ verify_all() {
 
 print_result() {
   local ip subport subtoken
-  ip="$(cat "$AGSBX_HOME/server_ip.log" 2>/dev/null | tr -d '[]')"
-  [ -n "$ip" ] || ip="$(curl -s4m5 -k https://icanhazip.com 2>/dev/null)"
+  # server_ip.log already carries [brackets] for IPv6; keep them, the
+  # subscription URL is invalid without them.
+  ip="$(cat "$AGSBX_HOME/server_ip.log" 2>/dev/null)"
+  if [ -z "$ip" ]; then
+    ip="$(curl -s4m5 -k https://icanhazip.com 2>/dev/null)"
+    if [ -z "$ip" ]; then
+      ip="$(curl -s6m5 -k https://icanhazip.com 2>/dev/null)"
+      [ -n "$ip" ] && ip="[$ip]"
+    fi
+  fi
   subport="$(cat "$AGSBX_HOME/subport.log" 2>/dev/null)"
   subtoken="$(cat "$AGSBX_HOME/subtoken.log" 2>/dev/null)"
   echo "=================================================="
@@ -416,6 +465,9 @@ print_result() {
 }
 
 main() {
+  # Before preflight too: --force removal may download argosbx.sh.
+  # No-op until curl exists; called again before run_install.
+  ensure_nat64_dns
   backup_nat_rules
   preflight
   plan_vars
@@ -429,6 +481,7 @@ main() {
     echo "  argo=$argo hyjpt=$hyjpt sub=$sub"
     return 0
   fi
+  ensure_nat64_dns
   run_install
   restore_nat_rules
   post_bbr

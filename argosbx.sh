@@ -1333,6 +1333,11 @@ add=$(cat /root/ygkkkca/ca.log 2>/dev/null)
 jhins=0
 msins=false
 fi
+# server_ip/add carry [brackets] for IPv6 so share links stay valid
+# (vless://uuid@[v6]:port). Clash YAML and sing-box JSON server fields
+# need the bare address: YAML would parse [v6] as a list.
+server_ip_bare=$(printf '%s' "$server_ip" | tr -d '[]')
+add_bare=$(printf '%s' "$add" | tr -d '[]')
 echo "*********************************************************"
 echo "*********************************************************"
 echo "Argosbx脚本输出节点配置如下："
@@ -1365,7 +1370,7 @@ clxhreaencpt(){
 cat <<EOF
 - name: ${sxname}vless-xhttp-reality-enc-$hostname
   type: vless
-  server: $server_ip
+  server: $server_ip_bare
   port: $port_xh
   uuid: $uuid
   udp: true
@@ -1399,7 +1404,7 @@ clxhencpt(){
 cat <<EOF
 - name: ${sxname}vless-xhttp-enc-$hostname
   type: vless
-  server: $server_ip
+  server: $server_ip_bare
   port: $port_vx
   uuid: $uuid
   udp: true
@@ -1435,7 +1440,7 @@ clwsencpt(){
 cat <<EOF
 - name: ${sxname}vless-ws-enc-$hostname
   type: vless
-  server: $server_ip
+  server: $server_ip_bare
   port: $port_vw
   uuid: $uuid
   udp: true
@@ -1466,7 +1471,7 @@ clxcpt(){
 cat <<EOF
 - name: ${sxname}Xhttp-TCP-$hostname
   type: vless
-  server: $add
+  server: $add_bare
   port: $port_xc
   uuid: $uuid
   udp: true
@@ -1580,7 +1585,7 @@ cludpxcpt(){
 cat <<EOF
 - name: ${sxname}Xhttp-UDP-$hostname
   type: vless
-  server: $add
+  server: $add_bare
   port: $port_xu
   uuid: $uuid
   udp: true
@@ -1611,7 +1616,7 @@ clvlpt(){
 cat <<EOF
 - name: ${sxname}vless-reality-enc-$hostname               
   type: vless
-  server: $server_ip                          
+  server: $server_ip_bare                          
   port: $port_vl_re                                
   uuid: $uuid   
   network: tcp
@@ -1643,7 +1648,7 @@ cat <<EOF
 {
        "type": "shadowsocks",
        "tag": "${sxname}Shadowsocks-2022-$hostname",
-       "server": "$server_ip",
+       "server": "$server_ip_bare",
        "server_port": $port_ss,
        "method": "2022-blake3-aes-128-gcm",
        "password": "$sskey",
@@ -1661,7 +1666,7 @@ clsspt(){
 cat <<EOF
 - name: ${sxname}Shadowsocks-2022-$hostname
   type: ss
-  server: $server_ip
+  server: $server_ip_bare
   port: $port_ss
   cipher: 2022-blake3-aes-128-gcm
   password: "$sskey"
@@ -1698,7 +1703,7 @@ cat <<EOF
 {
   "type": "snell",
   "tag": "${sxname}Snell-V6-$hostname",
-  "server": "$server_ip",
+  "server": "$server_ip_bare",
   "server_port": $port_sn,
   "version": 6,
   "psk": "$uuid",
@@ -1714,7 +1719,7 @@ clsnpt(){
 cat <<EOF
 - name: ${sxname}Snell-V6-$hostname
   type: snell
-  server: $server_ip
+  server: $server_ip_bare
   port: $port_sn
   psk: "$uuid"
   version: 6
@@ -1730,14 +1735,14 @@ fi
 if grep vmess-sb "$HOME/agsbx/sb.json" >/dev/null 2>&1; then
 echo "💣【 Vmess-ws 】节点信息如下："
 port_vm_ws=$(cat "$HOME/agsbx/port_vm_ws")
-vm_link="vmess://$(echo "{ \"v\": \"2\", \"ps\": \"${sxname}vm-ws-$hostname\", \"add\": \"$server_ip\", \"port\": \"$port_vm_ws\", \"id\": \"$uuid\", \"aid\": \"0\", \"scy\": \"auto\", \"net\": \"ws\", \"type\": \"none\", \"host\": \"www.bing.com\", \"path\": \"/$uuid-vm\", \"tls\": \"\"}" | base64 -w0)"
+vm_link="vmess://$(echo "{ \"v\": \"2\", \"ps\": \"${sxname}vm-ws-$hostname\", \"add\": \"$server_ip_bare\", \"port\": \"$port_vm_ws\", \"id\": \"$uuid\", \"aid\": \"0\", \"scy\": \"auto\", \"net\": \"ws\", \"type\": \"none\", \"host\": \"www.bing.com\", \"path\": \"/$uuid-vm\", \"tls\": \"\"}" | base64 -w0)"
 echo "$vm_link" >> "$HOME/agsbx/jhsub.txt"
 echo "$vm_link"
 echo
 sbvmpt(){
 cat <<EOF
 {
-            "server": "$server_ip",
+            "server": "$server_ip_bare",
             "server_port": $port_vm_ws,
             "tag": "${sxname}vmess-$hostname",
             "tls": {
@@ -1771,7 +1776,7 @@ clvmpt(){
 cat <<EOF
 - name: ${sxname}vmess-ws-$hostname                         
   type: vmess
-  server: $server_ip                        
+  server: $server_ip_bare                        
   port: $port_vm_ws                                     
   uuid: $uuid       
   alterId: 0
@@ -1869,7 +1874,7 @@ cat <<EOF
          {
             "type": "anytls",
             "tag": "${sxname}anytls-$hostname",
-            "server": "$add",
+            "server": "$add_bare",
             "server_port": $port_an,
             "password": "$uuid",
             "idle_session_check_interval": "30s",
@@ -1890,7 +1895,7 @@ clanpt(){
 cat <<EOF
 - name: ${sxname}anytls-$hostname
   type: anytls
-  server: $add
+  server: $add_bare
   port: $port_an
   password: $uuid
   client-fingerprint: chrome
@@ -1917,7 +1922,7 @@ cat <<EOF
     {
         "type": "anytls",
         "tag": "${sxname}any-reality-$hostname",
-        "server": "$server_ip",
+        "server": "$server_ip_bare",
         "server_port": $port_ar,
         "password": "$uuid",
         "idle_session_check_interval": "30s",
@@ -1975,7 +1980,7 @@ cat <<EOF
     {
         "type": "hysteria2",
         "tag": "${sxname}hy2-$hostname",
-        "server": "$add",
+        "server": "$add_bare",
         "server_port": $port_hy2,
 $(sbhy2ports 2>/dev/null)
         "password": "$uuid",
@@ -1997,7 +2002,7 @@ clhypt(){
 cat <<EOF
 - name: ${sxname}hysteria2-$hostname                            
   type: hysteria2                                      
-  server: $add                              
+  server: $add_bare                              
   port: $port_hy2
   ports: $cmhy2pt
   password: $uuid                          
@@ -2024,7 +2029,7 @@ cat <<EOF
         {
             "type":"tuic",
             "tag": "${sxname}tuic5-$hostname",
-            "server": "$add",
+            "server": "$add_bare",
             "server_port": $port_tu,
             "uuid": "$uuid",
             "password": "$uuid",
@@ -2050,7 +2055,7 @@ echo "\"${sxname}tuic5-$hostname\","
 cltupt(){
 cat <<EOF
 - name: ${sxname}tuic5-$hostname                            
-  server: $add                      
+  server: $add_bare                      
   port: $port_tu                                    
   type: tuic
   uuid: $uuid       

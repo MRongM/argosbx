@@ -6,6 +6,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 AUTO = ROOT / "auto.sh"
+ARGOSBX = ROOT / "argosbx.sh"
 
 
 def run_auto(env_extra=None, args=("--dry-run",)):
@@ -62,6 +63,49 @@ class AutoDryRunTest(unittest.TestCase):
         result = run_auto(self.env, args=())
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("existing ArgoSBX install", result.stdout + result.stderr)
+
+
+class PureIPv6Test(unittest.TestCase):
+    def test_nat64_bootstrap_before_downloads(self):
+        text = AUTO.read_text()
+        # Header documents the manual first step (GitHub has no AAAA).
+        self.assertIn("2a00:1098:2b::1", text)
+        self.assertIn("ensure_nat64_dns()", text)
+        main = text[text.index("\nmain() {"):]
+        self.assertLess(main.index("\n  ensure_nat64_dns\n"), main.index("\n  run_install\n"))
+
+    def test_dry_run_does_not_touch_resolv_conf(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            resolv = Path(tmp, "resolv.conf")
+            resolv.write_text("nameserver 8.8.8.8\n")
+            env = {"AGSBX_HOME": tmp, "AGSBX_RESOLV_CONF": str(resolv)}
+            result = run_auto(env)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertEqual(resolv.read_text(), "nameserver 8.8.8.8\n")
+
+    def test_firewall_covers_both_stacks(self):
+        text = AUTO.read_text()
+        body = text[text.index("post_firewall() {"):text.index("post_subscription_systemd() {")]
+        self.assertIn("for fw in iptables ip6tables", body)
+        self.assertNotIn("iptables -C INPUT", body)
+
+    def test_print_result_keeps_ipv6_brackets(self):
+        text = AUTO.read_text()
+        body = text[text.index("print_result() {"):text.index("\nmain() {")]
+        self.assertNotIn("tr -d '[]'", body)
+        self.assertIn("curl -s6m5", body)
+
+    def test_subscription_server_fields_are_bare(self):
+        text = ARGOSBX.read_text()
+        # Clash YAML would parse server: [v6] as a list; sing-box JSON
+        # server fields also need the bare address.
+        self.assertIn("server_ip_bare=", text)
+        self.assertIn("add_bare=", text)
+        for bad in ["server: $server_ip\n", '"server": "$server_ip"',
+                    "server: $add\n", '"server": "$add"']:
+            self.assertNotIn(bad, text)
+        # Share links keep the bracketed form.
+        self.assertIn("@$server_ip:", text)
 
 
 if __name__ == "__main__":
