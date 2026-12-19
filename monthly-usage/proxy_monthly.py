@@ -449,7 +449,12 @@ def userinfo(path, instance, now, total_bytes=0, cumulative=False, reset_day=Non
                 return None
             for key in DIRECTIONS:
                 row[key] += saved[key]
-        return "; ".join(f"{key}={row[key]}" for key in DIRECTIONS)
+        fields = [f"{key}={row[key]}" for key in DIRECTIONS]
+        if total_bytes:
+            # Display-only cap so clients that hide usage without a total
+            # (e.g. FlClash) still show it; counting never resets.
+            fields.append(f"total={total_bytes}")
+        return "; ".join(fields)
     day = reset_day or state.get("reset_day", 1)
     start, next_reset = calendar(now, day)
     row = state["months"].get(period_key(start))
@@ -575,9 +580,6 @@ def ports(raw):
 
 
 def serve(args):
-    if getattr(args, "display", "monthly") == "cumulative" and (
-            getattr(args, "total_bytes", 0) or getattr(args, "quota_bytes", 0)):
-        raise ValueError("cumulative display has no quota; do not combine it with --total-bytes")
     listen_port = port(read_regular(args.config_dir / "subport.log", 64).strip())
     with SubscriptionServer((str(args.bind), listen_port), handler(args)) as server:
         server.serve_forever()
@@ -625,7 +627,7 @@ def main():
             command.add_argument("--reset-day", type=int, choices=range(0, 29), default=0,
                                  help="monthly reset day 1-28; 0 reads it from the usage state")
             command.add_argument("--display", choices=("monthly", "cumulative"), default="monthly",
-                                 help="cumulative sums all saved months, with no quota or expiry")
+                                 help="cumulative sums all saved months; --total-bytes is a display-only cap")
     args = parser.parse_args()
     if args.command is None:
         parser.error("select track, serve or detach-iptables")

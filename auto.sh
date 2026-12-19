@@ -362,9 +362,6 @@ validate_usage() {
     die "AGSBX_RESET_DAY must be between 1 and 28"
   fi
   case "${AGSBX_DISPLAY:-monthly}" in monthly|cumulative) ;; *) die "AGSBX_DISPLAY must be monthly or cumulative" ;; esac
-  if [ "${AGSBX_DISPLAY:-monthly}" = "cumulative" ] && [ "${AGSBX_TOTAL_BYTES:-0}" != "0" ]; then
-    die "cumulative display has no quota; do not combine it with AGSBX_TOTAL_BYTES"
-  fi
 }
 
 # Optional subscription usage accounting (monthly-usage component, same config

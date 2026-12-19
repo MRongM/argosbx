@@ -115,6 +115,10 @@ class AccountingTest(unittest.TestCase):
                              "upload=124; download=247")
             self.assertEqual(usage.userinfo(path, "sbyg", beijing(2026, 12, 10)),
                              "upload=23; download=45")
+            # Display-only cap: clients hiding usage without total still show it.
+            self.assertEqual(usage.userinfo(path, "sbyg", beijing(2027, 2, 1),
+                                            100 * 1024 ** 4, cumulative=True),
+                             f"upload=124; download=247; total={100 * 1024 ** 4}")
 
     def test_interface_delta_splits_at_beijing_month_boundary(self):
         table = usage.TABLES["sbyg"]

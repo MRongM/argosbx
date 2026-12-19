@@ -73,9 +73,10 @@ class AutoDryRunTest(unittest.TestCase):
         env = dict(self.env, AGSBX_DISPLAY="cumulative")
         result = run_auto(env)
         self.assertIn("usage=on total=0 reset_day=1 display=cumulative", result.stdout)
-        env = dict(self.env, AGSBX_DISPLAY="cumulative", AGSBX_TOTAL_BYTES="5")
+        env = dict(self.env, AGSBX_DISPLAY="cumulative", AGSBX_TOTAL_BYTES="109951162777600")
         result = run_auto(env)
-        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("display=cumulative", result.stdout)
 
 class PureIPv6Test(unittest.TestCase):
     def test_nat64_bootstrap_before_downloads(self):
