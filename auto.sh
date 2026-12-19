@@ -25,6 +25,11 @@
 #   warp=<mode>           enable a WARP outbound mode (off by default)
 #   AGSBX_ALLOW_NOSYSTEMD=1  allow the no-systemd fallback (containers)
 #   AGSBX_NO_NAT64=1      do not write NAT64 DNS on pure-IPv6 hosts
+#   AGSBX_USAGE=1         enable subscription usage accounting (monthly-usage)
+#   AGSBX_TOTAL_BYTES=N   monthly quota in bytes shown as Subscription-Userinfo total
+#   AGSBX_RESET_DAY=1-28  Beijing-time day each monthly period starts (default 1)
+#   AGSBX_DISPLAY=cumulative  show all-time usage, no quota and no reset
+#   AGSBX_INTERFACE=eth0  count whole-NIC traffic instead of proxy ports
 
 set -o pipefail
 
@@ -343,6 +348,87 @@ argo_domain() {
   grep -aoE 'https://[a-zA-Z0-9-]+\.trycloudflare\.com' "$AGSBX_HOME/argo.log" 2>/dev/null | tail -1 | sed 's|https://||'
 }
 
+usage_enabled() {
+  [ "${AGSBX_USAGE:-}" = "1" ] || [ -n "${AGSBX_TOTAL_BYTES:-}" ] || \
+    [ -n "${AGSBX_RESET_DAY:-}" ] || [ -n "${AGSBX_DISPLAY:-}" ] || \
+    [ -n "${AGSBX_INTERFACE:-}" ]
+}
+
+validate_usage() {
+  usage_enabled || return 0
+  case "${AGSBX_TOTAL_BYTES:-0}" in *[!0-9]*|"") die "AGSBX_TOTAL_BYTES must be a nonnegative byte count" ;; esac
+  case "${AGSBX_RESET_DAY:-1}" in *[!0-9]*|"") die "AGSBX_RESET_DAY must be between 1 and 28" ;; esac
+  if [ "${AGSBX_RESET_DAY:-1}" -lt 1 ] || [ "${AGSBX_RESET_DAY:-1}" -gt 28 ]; then
+    die "AGSBX_RESET_DAY must be between 1 and 28"
+  fi
+  case "${AGSBX_DISPLAY:-monthly}" in monthly|cumulative) ;; *) die "AGSBX_DISPLAY must be monthly or cumulative" ;; esac
+  if [ "${AGSBX_DISPLAY:-monthly}" = "cumulative" ] && [ "${AGSBX_TOTAL_BYTES:-0}" != "0" ]; then
+    die "cumulative display has no quota; do not combine it with AGSBX_TOTAL_BYTES"
+  fi
+}
+
+# Optional subscription usage accounting (monthly-usage component, same config
+# style as sing-box-yg): writes /etc/proxy-monthly/argosbx.conf and replaces
+# the BusyBox subscription httpd with proxy-monthly-subscription@argosbx,
+# keeping the subscription port, token and URLs unchanged.
+post_usage() {
+  usage_enabled || return 0
+  systemd_ok || { warn "usage accounting needs systemd; keeping BusyBox subscription"; return 0; }
+  local src_dir="" file
+  if [ -f "$(dirname "$0")/monthly-usage/proxy_monthly.py" ]; then
+    src_dir="$(dirname "$0")/monthly-usage"
+  else
+    src_dir="$(mktemp -d)"
+    for file in proxy_monthly.py proxy-monthly-track@.service proxy-monthly-subscription@.service; do
+      curl -fsSL "https://raw.githubusercontent.com/MRongM/argosbx/main/monthly-usage/$file" \
+        -o "$src_dir/$file" || { warn "could not download monthly-usage/$file; keeping BusyBox subscription"; return 0; }
+    done
+  fi
+  install -d -m 0755 /usr/local/lib/proxy-monthly /etc/proxy-monthly || return 0
+  install -m 0644 "$src_dir/proxy_monthly.py" /usr/local/lib/proxy-monthly/ || return 0
+  install -m 0644 "$src_dir/proxy-monthly-track@.service" \
+    "$src_dir/proxy-monthly-subscription@.service" /etc/systemd/system/ || return 0
+  local tcp_ports="" udp_ports="" portfile port
+  if [ -z "${AGSBX_INTERFACE:-}" ]; then
+    for portfile in port_vl_re port_vm_ws port_vw port_xh port_vx port_an port_ar port_ss port_so port_xc port_sn; do
+      port="$(cat "$AGSBX_HOME/$portfile" 2>/dev/null)"
+      [ -n "$port" ] && tcp_ports="${tcp_ports:+$tcp_ports,}$port"
+    done
+    for portfile in port_hy2 port_tu port_xu; do
+      port="$(cat "$AGSBX_HOME/$portfile" 2>/dev/null)"
+      [ -n "$port" ] && udp_ports="${udp_ports:+$udp_ports,}$port"
+    done
+  fi
+  [ -f /etc/proxy-monthly/argosbx.conf ] && \
+    cp -a /etc/proxy-monthly/argosbx.conf "/etc/proxy-monthly/argosbx.conf.bak-$(date +%Y%m%d%H%M%S)"
+  {
+    echo "PROXY_CONFIG_DIR=$AGSBX_HOME"
+    echo "PROXY_BIND=${AGSBX_USAGE_BIND:-::}"
+    [ -n "${AGSBX_INTERFACE:-}" ] && echo "PROXY_INTERFACE=$AGSBX_INTERFACE"
+    [ -n "$tcp_ports" ] && echo "PROXY_TCP=$tcp_ports"
+    [ -n "$udp_ports" ] && echo "PROXY_UDP=$udp_ports"
+    echo "PROXY_BACKEND=${AGSBX_USAGE_BACKEND:-auto}"
+    echo "PROXY_FAMILY=both"
+    echo "PROXY_TOTAL_BYTES=${AGSBX_TOTAL_BYTES:-0}"
+    echo "PROXY_RESET_DAY=${AGSBX_RESET_DAY:-1}"
+    echo "PROXY_DISPLAY=${AGSBX_DISPLAY:-monthly}"
+  } > /etc/proxy-monthly/argosbx.conf
+  chmod 0640 /etc/proxy-monthly/argosbx.conf
+  systemctl daemon-reload >/dev/null 2>&1 || true
+  if ! systemctl enable --now proxy-monthly-track@argosbx.service >/dev/null 2>&1; then
+    warn "usage track service failed to start; keeping BusyBox subscription"
+    return 0
+  fi
+  systemctl disable --now agsbx-subscription.service >/dev/null 2>&1 || true
+  if systemctl enable --now proxy-monthly-subscription@argosbx.service >/dev/null 2>&1; then
+    log "usage accounting enabled: total=${AGSBX_TOTAL_BYTES:-0} reset_day=${AGSBX_RESET_DAY:-1} display=${AGSBX_DISPLAY:-monthly}"
+  else
+    warn "usage subscription service failed; restoring BusyBox subscription"
+    systemctl disable --now proxy-monthly-subscription@argosbx.service >/dev/null 2>&1 || true
+    systemctl enable --now agsbx-subscription.service >/dev/null 2>&1 || true
+  fi
+}
+
 post_argo_systemd() {
   systemd_ok || return 0
   [ -e "$AGSBX_HOME/cloudflared" ] || return 0
@@ -470,6 +556,7 @@ main() {
   ensure_nat64_dns
   backup_nat_rules
   preflight
+  validate_usage
   plan_vars
   if [ "$DRY_RUN" = "1" ]; then
     log "dry run plan:"
@@ -479,6 +566,11 @@ main() {
       [ -z "${!var+x}" ] && echo "  off $line" || echo "  on  $line port=${!var:-random}"
     done
     echo "  argo=$argo hyjpt=$hyjpt sub=$sub"
+    if usage_enabled; then
+      echo "  usage=on total=${AGSBX_TOTAL_BYTES:-0} reset_day=${AGSBX_RESET_DAY:-1} display=${AGSBX_DISPLAY:-monthly} interface=${AGSBX_INTERFACE:-proxy-ports}"
+    else
+      echo "  usage=off"
+    fi
     return 0
   fi
   ensure_nat64_dns
@@ -488,6 +580,7 @@ main() {
   [ "${AGSBX_NO_JUMP:-}" = "1" ] || post_udp_forward
   post_firewall
   post_subscription_systemd
+  post_usage
   post_argo_systemd
   verify_all
   print_result

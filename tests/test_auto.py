@@ -65,6 +65,18 @@ class AutoDryRunTest(unittest.TestCase):
         self.assertIn("existing ArgoSBX install", result.stdout + result.stderr)
 
 
+    def test_usage_plan_from_env(self):
+        env = dict(self.env, AGSBX_TOTAL_BYTES="1099511627776", AGSBX_RESET_DAY="10")
+        result = run_auto(env)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("usage=on total=1099511627776 reset_day=10 display=monthly", result.stdout)
+        env = dict(self.env, AGSBX_DISPLAY="cumulative")
+        result = run_auto(env)
+        self.assertIn("usage=on total=0 reset_day=1 display=cumulative", result.stdout)
+        env = dict(self.env, AGSBX_DISPLAY="cumulative", AGSBX_TOTAL_BYTES="5")
+        result = run_auto(env)
+        self.assertNotEqual(result.returncode, 0)
+
 class PureIPv6Test(unittest.TestCase):
     def test_nat64_bootstrap_before_downloads(self):
         text = AUTO.read_text()

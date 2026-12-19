@@ -75,3 +75,52 @@ systemctl status "proxy-monthly-subscription@$instance.service" --no-pager
   - nftables：禁用 `proxy-monthly-track@…` 后执行 `nft delete table inet proxy_monthly_sbyg`（ArgoSBX 表名为 `proxy_monthly_argosbx`）。
   - iptables：禁用 `proxy-monthly-track@…` 后执行 `python3 /usr/local/lib/proxy-monthly/proxy_monthly.py detach-iptables --instance=sbyg --state=/var/lib/proxy-monthly-sbyg/usage.json`。ArgoSBX 换成 `argosbx`；若配置指定 IP 家族，还需传同样的 `--family`。
 - 本地测试：`python3 -B -m unittest -v test_proxy_monthly`。
+
+## 可选：整机网卡流量与月额度
+
+若要显示 VPS 网卡的整机流量，而不是代理监听端口流量，在实例配置中设置网卡和月额度，并可省略 `PROXY_TCP`、`PROXY_UDP`：
+
+```ini
+PROXY_INTERFACE=ens3
+# 多网卡可逗号分隔并求和，如 PROXY_INTERFACE=eth0,eth1
+# 10 TiB = 10 * 1024^4 字节
+PROXY_TOTAL_BYTES=10995116277760
+```
+
+此模式每 30 秒采样 `/sys/class/net/<网卡>/statistics`，把增量原子写入原有 `usage.json`。首次采样只建立基线，不补算部署前流量；重启、计数器归零或回绕后继续累加，跨北京时间每月 1 日 00:00 的采样间隔按时间比例拆分。映射为 `download=RX`、`upload=TX`，包含该网卡全部入站和出站流量（SSH、订阅、隧道、系统更新等也包括在内），客户端合计为入+出；这与只按出站计算的商家账单口径可能不同。设置 `PROXY_TOTAL_BYTES` 后，三个订阅文件都会返回 `upload`、`download`、`total` 和下月 1 日 00:00（北京时间）的 `expire`。网卡模式与端口模式的状态不能混用，切换模式前应保留旧状态并使用新的状态目录/实例。
+
+## 可选：累积显示（不清零、无上限）
+
+若只想看从启用统计以来一共用了多少，不按月清零、也没有额度，在实例配置中设置：
+
+```ini
+PROXY_DISPLAY=cumulative
+```
+
+不要同时设置 `PROXY_TOTAL_BYTES`（两者同时出现时订阅服务会拒绝启动）。采集方式不变，状态文件里仍按月分桶保存，显示时把所有已保存月份相加，所以已有月数据会一并计入，跨月、重启、计数器归零后继续累加。三个订阅文件都只返回 `upload` 和 `download`，不返回 `total` 或 `expire`；客户端已用为两者之和。首次采样只建立基线，启用前的历史流量不补算。
+
+没有 systemd 的系统（如 Alpine）可以直接用现有的 OpenRC、`local.d` 或 cron 以同样的 `track`、`serve` 命令行参数启动两个进程，组件本身不依赖 systemd；网卡模式也不需要 nftables/iptables 规则。
+
+## 可选：总量与重置日（与 sb-yg 相同配置方式）
+
+端口模式和网卡模式都支持在实例配置里设置月总量和重置日：
+
+```ini
+# 1 TiB = 1024^4 字节；0 表示不返回 total/expire
+PROXY_TOTAL_BYTES=1099511627776
+# 北京时间每月几号 00:00 开始新周期，1-28，默认 1
+PROXY_RESET_DAY=10
+```
+
+设置总量后，三个订阅文件返回 `upload`、`download`、`total` 和下个重置日的 `expire`；用量按周期分桶保存（键如 `202612d10`），新周期从 0 开始，历史周期保留。累积显示（`PROXY_DISPLAY=cumulative`）无总量、不重置，不要与 `PROXY_TOTAL_BYTES` 同时设置。
+
+ArgoSBX 一键部署（`auto.sh`）可用环境变量直接开启，自动写 `/etc/proxy-monthly/argosbx.conf` 并用 `proxy-monthly-subscription@argosbx` 替换 BusyBox 订阅服务（端口、令牌、链接不变）：
+
+```bash
+# 每月 1 TiB、10 号重置，统计代理端口
+AGSBX_TOTAL_BYTES=1099511627776 AGSBX_RESET_DAY=10 bash auto.sh
+# 无限量、不重置：累积显示
+AGSBX_DISPLAY=cumulative bash auto.sh
+# 整机网卡口径
+AGSBX_INTERFACE=eth0 AGSBX_TOTAL_BYTES=1099511627776 AGSBX_RESET_DAY=11 bash auto.sh
+```

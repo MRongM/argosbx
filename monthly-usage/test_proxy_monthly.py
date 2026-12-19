@@ -85,6 +85,85 @@ class AccountingTest(unittest.TestCase):
             usage.backend_for("iptables", {}, *args)
 
 
+    def test_interface_baseline_mapping_reboot_and_quota_header(self):
+        table = usage.TABLES["sbyg"]
+        state = usage.merge_interface(None, table, "ens3", "boot-a", (1000, 2000),
+                                      beijing(2026, 12, 10, 12))
+        self.assertEqual(state["months"]["202612"], {"upload": 0, "download": 0})
+        state = usage.merge_interface(state, table, "ens3", "boot-a", (1300, 2400),
+                                      beijing(2026, 12, 10, 12, 1))
+        self.assertEqual(state["months"]["202612"], {"upload": 400, "download": 300})
+        state = usage.merge_interface(state, table, "ens3", "boot-b", (50, 70),
+                                      beijing(2026, 12, 10, 12, 2))
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "usage.json"
+            usage.persist(path, state)
+            total = 10 * 1024 ** 4
+            self.assertEqual(usage.userinfo(path, "sbyg", beijing(2026, 12, 10), total),
+                             f"upload=470; download=350; total={total}; "
+                             f"expire={int(beijing(2027, 1, 1).timestamp())}")
+
+    def test_cumulative_display_sums_all_months_without_quota(self):
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "usage.json"
+            usage.persist(path, {"source": usage.TABLES["sbyg"], "months": {
+                "202611": {"upload": 100, "download": 200},
+                "202612": {"upload": 23, "download": 45},
+                "202701": {"upload": 1, "download": 2},
+            }})
+            self.assertEqual(usage.userinfo(path, "sbyg", beijing(2027, 2, 1), cumulative=True),
+                             "upload=124; download=247")
+            self.assertEqual(usage.userinfo(path, "sbyg", beijing(2026, 12, 10)),
+                             "upload=23; download=45")
+
+    def test_interface_delta_splits_at_beijing_month_boundary(self):
+        table = usage.TABLES["sbyg"]
+        state = usage.merge_interface(None, table, "ens3", "boot", (0, 0),
+                                      beijing(2026, 12, 31, 23, 59))
+        state = usage.merge_interface(state, table, "ens3", "boot", (120, 240),
+                                      beijing(2027, 1, 1, 0, 1))
+        self.assertEqual(state["months"]["202612"], {"upload": 120, "download": 60})
+        self.assertEqual(state["months"]["202701"], {"upload": 120, "download": 60})
+
+
+    def test_reset_day_periods_rules_and_quota_header(self):
+        # Period starting Dec 10 runs to Jan 10 (Beijing), keyed 202612d10.
+        self.assertEqual(usage.calendar(beijing(2026, 12, 20), 10),
+                         (beijing(2026, 12, 10), beijing(2027, 1, 10)))
+        self.assertEqual(usage.calendar(beijing(2026, 12, 5), 10),
+                         (beijing(2026, 11, 10), beijing(2026, 12, 10)))
+        self.assertEqual(usage.period_key(beijing(2026, 12, 10)), "202612d10")
+        self.assertEqual(usage.period_key(beijing(2026, 12, 1)), "202612")
+        rules = usage.make_rules(usage.TABLES["argosbx"], None, beijing(2026, 12, 20),
+                                 {8443}, set(), reset_day=10)
+        self.assertIn('meta time >= "2026-12-09 16:00:00" meta time < "2027-01-09 16:00:00"'
+                      ' counter name m202612d10_upload', rules)
+        legacy = usage.legacy_desired("argosbx", 4, beijing(2026, 12, 20), {8443}, set(), reset_day=10)
+        self.assertIn("m202612d10_upload_4_tcp_8443", legacy)
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "usage.json"
+            usage.persist(path, {"source": usage.TABLES["argosbx"], "reset_day": 10, "months": {
+                "202612d10": {"upload": 11, "download": 22},
+            }})
+            total = 1024 ** 4
+            self.assertEqual(usage.userinfo(path, "argosbx", beijing(2026, 12, 20), total),
+                             f"upload=11; download=22; total={total}; "
+                             f"expire={int(beijing(2027, 1, 10).timestamp())}")
+            # Next period starts empty but still reports quota and expiry.
+            self.assertEqual(usage.userinfo(path, "argosbx", beijing(2027, 1, 10), total),
+                             f"upload=0; download=0; total={total}; "
+                             f"expire={int(beijing(2027, 2, 10).timestamp())}")
+
+    def test_interface_delta_splits_at_reset_day_boundary(self):
+        table = usage.TABLES["argosbx"]
+        state = usage.merge_interface(None, table, "eth0", "boot", (0, 0),
+                                      beijing(2027, 1, 9, 23, 59), reset_day=10)
+        state = usage.merge_interface(state, table, "eth0", "boot", (120, 240),
+                                      beijing(2027, 1, 10, 0, 1), reset_day=10)
+        self.assertEqual(state["months"]["202612d10"], {"upload": 120, "download": 60})
+        self.assertEqual(state["months"]["202701d10"], {"upload": 120, "download": 60})
+
+
 class SubscriptionTest(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()

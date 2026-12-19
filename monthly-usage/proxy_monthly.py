@@ -25,7 +25,7 @@ from uuid import uuid4
 
 
 BEIJING = dt.timezone(dt.timedelta(hours=8))
-MONTH = r"[0-9]{4}(?:0[1-9]|1[0-2])"
+MONTH = r"[0-9]{4}(?:0[1-9]|1[0-2])(?:d(?:0[1-9]|1[0-9]|2[0-8]))?"
 DIRECTIONS = ("upload", "download")
 TABLES = {"sbyg": "proxy_monthly_sbyg", "argosbx": "proxy_monthly_argosbx"}
 LEGACY_PREFIX = {"sbyg": "PM_SBYG", "argosbx": "PM_AGSBX"}
@@ -40,18 +40,32 @@ SUBSCRIPTIONS = {
 }
 
 
-def calendar(now):
+def _add_months(value, months):
+    index = value.year * 12 + value.month - 1 + months
+    return value.replace(year=index // 12, month=index % 12 + 1)
+
+
+def calendar(now, reset_day=1):
+    """Current Beijing-time accounting period for a monthly reset day (1-28)."""
+    if not 1 <= reset_day <= 28:
+        raise ValueError("reset day must be between 1 and 28")
     local = now.astimezone(BEIJING)
-    start = local.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
-    next_month = (start + dt.timedelta(days=32)).replace(day=1)
-    return start, next_month
+    start = local.replace(day=reset_day, hour=0, minute=0, second=0, microsecond=0)
+    if local < start:
+        start = _add_months(start, -1)
+    return start, _add_months(start, 1)
+
+
+def period_key(start):
+    month = start.strftime("%Y%m")
+    return month if start.day == 1 else "{}d{:02d}".format(month, start.day)
 
 
 def utc_literal(value):
     return '"' + value.astimezone(dt.timezone.utc).strftime("%Y-%m-%d %H:%M:%S") + '"'
 
 
-def make_rules(table, snapshot, now, tcp, udp):
+def make_rules(table, snapshot, now, tcp, udp, reset_day=1):
     prefix = f"inet {table}"
     if snapshot is None:
         lines = [f"add table {prefix}",
@@ -60,9 +74,9 @@ def make_rules(table, snapshot, now, tcp, udp):
     else:
         lines = [f"flush chain {prefix} ingress", f"flush chain {prefix} egress"]
     counters = snapshot[1] if snapshot is not None else {}
-    for start in calendar(now):
-        end = (start + dt.timedelta(days=32)).replace(day=1)
-        month = start.strftime("%Y%m")
+    for start in calendar(now, reset_day):
+        end = _add_months(start, 1)
+        month = period_key(start)
         when = f"meta time >= {utc_literal(start)} meta time < {utc_literal(end)}"
         for direction, chain, field in (("upload", "ingress", "dport"),
                                         ("download", "egress", "sport")):
@@ -111,17 +125,17 @@ def legacy_time(value):
     return value.astimezone(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S")
 
 
-def legacy_desired(instance, family, now, tcp, udp):
+def legacy_desired(instance, family, now, tcp, udp, reset_day=1):
     result = {}
-    for start in calendar(now):
+    for start in calendar(now, reset_day):
         # xt_time's stop is inclusive, unlike the nftables expression.
-        end = (start + dt.timedelta(days=32)).replace(day=1) - dt.timedelta(seconds=1)
+        end = _add_months(start, 1) - dt.timedelta(seconds=1)
         when = ("-m", "time", "--datestart", legacy_time(start), "--datestop", legacy_time(end))
         for suffix, direction, port_match in HOOKS.values():
             chain = LEGACY_PREFIX[instance] + "_" + suffix
             for transport, listeners in (("tcp", tcp), ("udp", udp)):
                 for number in sorted(listeners):
-                    key = f"m{start:%Y%m}_{direction}_{family}_{transport}_{number}"
+                    key = f"m{period_key(start)}_{direction}_{family}_{transport}_{number}"
                     result[key] = (chain, "-p", transport, "-m", transport, port_match, str(number), *when)
     return result
 
@@ -156,9 +170,10 @@ def legacy_rules(instance, family, listing):
 
 
 class Legacy:
-    def __init__(self, instance, families):
+    def __init__(self, instance, families, reset_day=1):
         self.instance = instance
         self.families = families
+        self.reset_day = reset_day
 
     def run(self, family, *args):
         return require(netfilter("iptables" if family == 4 else "ip6tables", "-w", "-t", "mangle", *args))
@@ -174,7 +189,7 @@ class Legacy:
     def sync(self, live, now, tcp, udp):
         # Install both families' rules before attaching either hook on an initial install.
         for family, (chains, hooks, rules) in live.items():
-            desired = legacy_desired(self.instance, family, now, tcp, udp)
+            desired = legacy_desired(self.instance, family, now, tcp, udp, self.reset_day)
             for suffix, _, _ in HOOKS.values():
                 name = LEGACY_PREFIX[self.instance] + "_" + suffix
                 if name not in chains:
@@ -193,7 +208,7 @@ class Legacy:
 
     def dirty(self, live, now, tcp, udp):
         return any(len(chains) != len(HOOKS) or len(hooks) != len(HOOKS) or
-                   rules.keys() != legacy_desired(self.instance, family, now, tcp, udp).keys()
+                   rules.keys() != legacy_desired(self.instance, family, now, tcp, udp, self.reset_day).keys()
                    for family, (chains, hooks, rules) in live.items())
 
     def detach(self):
@@ -206,7 +221,7 @@ class Legacy:
                 self.run(family, "-X", chain)
 
 
-def backend_for(requested, state, now, tcp, udp):
+def backend_for(requested, state, now, tcp, udp, reset_day=1):
     if state is not None:
         pinned = state.get("backend", "nft")
         if requested and requested != "auto" and requested != pinned:
@@ -217,7 +232,7 @@ def backend_for(requested, state, now, tcp, udp):
     if requested and requested != "auto":
         return requested
     if shutil.which("nft"):
-        probe = make_rules("proxy_monthly_probe_" + uuid4().hex[:8], None, now, tcp, udp)
+        probe = make_rules("proxy_monthly_probe_" + uuid4().hex[:8], None, now, tcp, udp, reset_day)
         result = nft("-c", "-f", "-", text=probe)
         if result.returncode == 0:
             return "nft"
@@ -274,8 +289,70 @@ def merge(state, source, generation, counters):
     return state
 
 
+def interface_counters(name):
+    # One interface, or a comma-separated list summed together (e.g. IPv4 + IPv6 NICs).
+    received = sent = 0
+    for item in name.split(","):
+        if not re.fullmatch(r"[A-Za-z0-9_.-]+", item):
+            raise ValueError("invalid network interface")
+        base = Path("/sys/class/net") / item / "statistics"
+        received += int((base / "rx_bytes").read_text(encoding="ascii"))
+        sent += int((base / "tx_bytes").read_text(encoding="ascii"))
+    return received, sent
+
+
+def _add_interface_delta(state, start, end, received, sent, reset_day=1):
+    """Add an RX/TX delta, splitting it proportionally at Beijing month boundaries."""
+    if end <= start:
+        row = state["months"].setdefault(
+            period_key(calendar(dt.datetime.fromtimestamp(end, BEIJING), reset_day)[0]),
+            dict.fromkeys(DIRECTIONS, 0))
+        row["download"] += received
+        row["upload"] += sent
+        return
+    cursor, done_rx, done_tx = start, 0, 0
+    while cursor < end:
+        local = dt.datetime.fromtimestamp(cursor, BEIJING)
+        boundary = calendar(local, reset_day)[1].timestamp()
+        segment_end = min(end, boundary)
+        target_rx = round(received * (segment_end - start) / (end - start))
+        target_tx = round(sent * (segment_end - start) / (end - start))
+        row = state["months"].setdefault(period_key(calendar(local, reset_day)[0]), dict.fromkeys(DIRECTIONS, 0))
+        # Server-interface mapping: RX is download and TX is upload.
+        row["download"] += target_rx - done_rx
+        row["upload"] += target_tx - done_tx
+        cursor, done_rx, done_tx = segment_end, target_rx, target_tx
+
+
+def merge_interface(state, source, interface, boot_id, counters, now, reset_day=1):
+    month = period_key(calendar(now, reset_day)[0])
+    stamp = now.timestamp()
+    if state is None:
+        # The first sample is only a baseline: traffic before deployment is not invented.
+        return {"source": source, "backend": "interface", "interface": interface,
+                "months": {month: dict.fromkeys(DIRECTIONS, 0)}, "boot_id": boot_id,
+                "previous_interface": list(counters), "last_sample": stamp}
+    if (state.get("source") != source or state.get("backend") != "interface"
+            or state.get("interface") != interface):
+        raise ValueError("state belongs to a different deployment or statistics backend")
+    previous = state.get("previous_interface")
+    if (not isinstance(previous, list) or len(previous) != 2
+            or any(type(value) is not int or value < 0 for value in previous)):
+        raise ValueError("invalid saved interface counters")
+    if state.get("boot_id") != boot_id:
+        deltas = counters  # Counters restarted at boot; their current values are the new delta.
+    else:
+        deltas = tuple(current - old if current >= old else current
+                       for current, old in zip(counters, previous))
+    _add_interface_delta(state, float(state.get("last_sample", stamp)), stamp, *deltas, reset_day=reset_day)
+    state["months"].setdefault(month, dict.fromkeys(DIRECTIONS, 0))
+    state.update(boot_id=boot_id, previous_interface=list(counters), last_sample=stamp)
+    return state
+
+
 def track(args):
-    if not (args.tcp or args.udp):
+    reset_day = getattr(args, "reset_day", 1) or 1
+    if not getattr(args, "interface", "") and not (args.tcp or args.udp):
         raise ValueError("configure at least one TCP or UDP proxy listener")
     table = TABLES[args.instance]
     boot_id = Path("/proc/sys/kernel/random/boot_id").read_text().strip()
@@ -288,19 +365,41 @@ def track(args):
         state = load(args.state)
         if state is not None and state.get("source") != table:
             raise ValueError("state belongs to a different deployment")
-        backend = backend_for(args.backend, state, dt.datetime.now(BEIJING), args.tcp, args.udp)
+        if getattr(args, "interface", ""):
+            print(f"monthly accounting backend: interface {args.interface}", flush=True)
+            first = True
+            while True:
+                try:
+                    now = dt.datetime.now(BEIJING)
+                    state = merge_interface(state, table, args.interface, boot_id,
+                                            interface_counters(args.interface), now, reset_day)
+                    state["reset_day"] = reset_day
+                    persist(args.state, state)
+                    first = False
+                except (OSError, RuntimeError, ValueError) as exc:
+                    if first or stop.is_set():
+                        raise
+                    print(f"collection failed, will retry: {exc}", file=sys.stderr, flush=True)
+                    now = dt.datetime.now(BEIJING)
+                if stop.is_set():
+                    break
+                boundary = calendar(now, reset_day)[1]
+                stop.wait(max(0.1, min(30.0, (boundary - now).total_seconds())))
+            return
+        backend = backend_for(args.backend, state, dt.datetime.now(BEIJING), args.tcp, args.udp, reset_day)
         if backend == "nft" and args.family not in ("", "both"):
             raise ValueError("an explicit IP family requires the iptables backend")
         families = FAMILIES[args.family or "both"]
         if backend == "iptables" and state is not None and state.get("families") not in (None, list(families)):
             raise ValueError("IP families differ from saved state; detach old rules before reconfiguration")
-        legacy = Legacy(args.instance, families) if backend == "iptables" else None
+        legacy = Legacy(args.instance, families, reset_day) if backend == "iptables" else None
         print(f"monthly accounting backend: {backend}", flush=True)
 
         def save(generation, counters):
             nonlocal state
             state = merge(state, table, generation, counters)
             state["backend"] = backend
+            state["reset_day"] = reset_day
             if legacy is not None:
                 state["families"] = list(families)
             persist(args.state, state)
@@ -310,11 +409,11 @@ def track(args):
         while True:
             try:
                 now = dt.datetime.now(BEIJING)
-                month = now.strftime("%Y%m")
+                month = period_key(calendar(now, reset_day)[0])
                 if legacy is None:
                     live = snapshot(table)
                     if live is None or configured != (live[0], month):
-                        require(nft("-f", "-", text=make_rules(table, live, now, args.tcp, args.udp)))
+                        require(nft("-f", "-", text=make_rules(table, live, now, args.tcp, args.udp, reset_day)))
                         live = snapshot(table)
                         if live is None:
                             raise RuntimeError("accounting table disappeared")
@@ -338,14 +437,30 @@ def track(args):
             stop.wait(30)
 
 
-def userinfo(path, instance, now):
+def userinfo(path, instance, now, total_bytes=0, cumulative=False, reset_day=None):
     state = load(path)
     if state is None or state.get("source") != TABLES[instance]:
         return None
-    row = state["months"].get(now.astimezone(BEIJING).strftime("%Y%m"))
+    if cumulative:
+        # Sum every saved month: the display never resets and has no quota or expiry.
+        row = dict.fromkeys(DIRECTIONS, 0)
+        for saved in state["months"].values():
+            if any(type(saved.get(key)) is not int or saved[key] < 0 for key in DIRECTIONS):
+                return None
+            for key in DIRECTIONS:
+                row[key] += saved[key]
+        return "; ".join(f"{key}={row[key]}" for key in DIRECTIONS)
+    day = reset_day or state.get("reset_day", 1)
+    start, next_reset = calendar(now, day)
+    row = state["months"].get(period_key(start))
+    if row is None:
+        row = dict.fromkeys(DIRECTIONS, 0) if total_bytes else None
     if row is None or any(type(row.get(key)) is not int or row[key] < 0 for key in DIRECTIONS):
         return None
-    return "; ".join(f"{key}={row[key]}" for key in DIRECTIONS)
+    fields = [f"{key}={row[key]}" for key in DIRECTIONS]
+    if total_bytes:
+        fields.extend((f"total={total_bytes}", f"expire={int(next_reset.timestamp())}"))
+    return "; ".join(fields)
 
 
 def read_regular(path, max_bytes):
@@ -384,9 +499,12 @@ def handler(args):
             if not body:
                 return self.send_error(503)
             usage = None
-            if file_name == b"clmi.yaml":
+            total_bytes = getattr(args, "total_bytes", 0) or getattr(args, "quota_bytes", 0)
+            cumulative = getattr(args, "display", "monthly") == "cumulative"
+            if file_name == b"clmi.yaml" or total_bytes or cumulative:
                 try:
-                    usage = userinfo(args.state, args.instance, dt.datetime.now(BEIJING))
+                    usage = userinfo(args.state, args.instance, dt.datetime.now(BEIJING),
+                                     total_bytes, cumulative, getattr(args, "reset_day", None) or None)
                 except (OSError, ValueError, TypeError, KeyError, AttributeError):
                     pass  # A statistics failure must not break subscription downloads.
             self.send_response(200)
@@ -445,11 +563,21 @@ def port(raw):
     return value
 
 
+def nonnegative_int(raw):
+    value = int(raw)
+    if value < 0:
+        raise ValueError("value must not be negative")
+    return value
+
+
 def ports(raw):
     return {port(item) for item in raw.split(",")} if raw else set()
 
 
 def serve(args):
+    if getattr(args, "display", "monthly") == "cumulative" and (
+            getattr(args, "total_bytes", 0) or getattr(args, "quota_bytes", 0)):
+        raise ValueError("cumulative display has no quota; do not combine it with --total-bytes")
     listen_port = port(read_regular(args.config_dir / "subport.log", 64).strip())
     with SubscriptionServer((str(args.bind), listen_port), handler(args)) as server:
         server.serve_forever()
@@ -482,11 +610,22 @@ def main():
             command.add_argument("--tcp", type=ports, default="", help="comma-separated proxy TCP ports")
             command.add_argument("--udp", type=ports, default="", help="comma-separated proxy UDP ports")
             command.add_argument("--backend", choices=("", "auto", "nft", "iptables"), default="auto")
+            command.add_argument("--interface", default="", help="count this network interface instead of proxy ports")
+            command.add_argument("--reset-day", type=int, choices=range(1, 29), default=1,
+                                 help="Beijing-time day each monthly period starts (1-28)")
         if name in ("track", "detach-iptables"):
             command.add_argument("--family", choices=("", "both", "ipv4", "ipv6"), default="both")
         if name == "serve":
             command.add_argument("--config-dir", type=Path, required=True)
             command.add_argument("--bind", type=ipaddress.ip_address, default="0.0.0.0")
+            command.add_argument("--total-bytes", type=nonnegative_int, default=0,
+                                 help="monthly quota in bytes; also returns next-month expiry")
+            command.add_argument("--quota-bytes", type=nonnegative_int, default=0,
+                                 help="alias of --total-bytes (older local unit files)")
+            command.add_argument("--reset-day", type=int, choices=range(0, 29), default=0,
+                                 help="monthly reset day 1-28; 0 reads it from the usage state")
+            command.add_argument("--display", choices=("monthly", "cumulative"), default="monthly",
+                                 help="cumulative sums all saved months, with no quota or expiry")
     args = parser.parse_args()
     if args.command is None:
         parser.error("select track, serve or detach-iptables")
